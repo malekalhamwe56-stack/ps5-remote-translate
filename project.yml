@@ -1,0 +1,46 @@
+name: PS5SubtitleTranslate
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+targets:
+  PS5SubtitleTranslate:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.ps5subtitletranslate
+        PRODUCT_NAME: SubtitlePlay
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "PS5 Subtitle"
+        INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.games"
+        CODE_SIGN_STYLE: Automatic
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+    info:
+      path: App/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+  SubtitleParserTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: PS5SubtitleTranslate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.ps5subtitletranslate.tests
