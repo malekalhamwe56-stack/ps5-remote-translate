@@ -1,0 +1,121 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Must match ChromaUniforms in CorrectionTypes.swift (32 bytes).
+struct ChromaUniforms {
+    float2 redOffset;     // pixels, +x right, +y down
+    float2 blueOffset;    // pixels, +x right, +y down
+    float redRadial;      // outward pixels at the left/right edge
+    float blueRadial;     // outward pixels at the left/right edge
+    uint filterMode;      // 0 nearest, 1 bilinear, 2 Catmull-Rom
+    uint compareMode;     // 0 corrected, 1 original, 2 split
+};
+
+struct VertexOut {
+    float4 position [[position]];
+};
+
+// One triangle that covers the whole target.
+vertex VertexOut chroma_vertex(uint vid [[vertex_id]]) {
+    float2 corner = float2(float((vid << 1) & 2), float(vid & 2));
+    VertexOut out;
+    out.position = float4(corner.x * 2.0f - 1.0f, corner.y * 2.0f - 1.0f, 0.0f, 1.0f);
+    return out;
+}
+
+static float texel(texture2d<float> src, int x, int y, uint channel) {
+    int w = int(src.get_width());
+    int h = int(src.get_height());
+    float4 c = src.read(uint2(uint(clamp(x, 0, w - 1)), uint(clamp(y, 0, h - 1))));
+    return c[channel];
+}
+
+static void catmullRom(float t, thread float *w) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    w[0] = -0.5f * t3 + t2 - 0.5f * t;
+    w[1] = 1.5f * t3 - 2.5f * t2 + 1.0f;
+    w[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * t;
+    w[3] = 0.5f * t3 - 0.5f * t2;
+}
+
+// p is in texel-index space: an integer p addresses exactly one texel.
+static float resample(texture2d<float> src, float2 p, uint channel, uint mode) {
+    if (mode == 0u) {
+        return texel(src, int(floor(p.x + 0.5f)), int(floor(p.y + 0.5f)), channel);
+    }
+
+    float bx = floor(p.x);
+    float by = floor(p.y);
+    float tx = p.x - bx;
+    float ty = p.y - by;
+    int ix = int(bx);
+    int iy = int(by);
+
+    // Whole-pixel shift: copy the texel, no filtering at all.
+    if (tx < 0.0001f && ty < 0.0001f) {
+        return texel(src, ix, iy, channel);
+    }
+
+    float a = texel(src, ix, iy, channel);
+    float b = texel(src, ix + 1, iy, channel);
+    float c = texel(src, ix, iy + 1, channel);
+    float d = texel(src, ix + 1, iy + 1, channel);
+
+    if (mode == 1u) {
+        return mix(mix(a, b, tx), mix(c, d, tx), ty);
+    }
+
+    float wx[4];
+    float wy[4];
+    catmullRom(tx, wx);
+    catmullRom(ty, wy);
+
+    float sum = 0.0f;
+    for (int j = 0; j < 4; ++j) {
+        float row = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            row += wx[i] * texel(src, ix + i - 1, iy + j - 1, channel);
+        }
+        sum += wy[j] * row;
+    }
+    // Limit overshoot to the range of the four nearest texels (no halos).
+    return clamp(sum, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+}
+
+// The source texture has the same pixel size as the render target.
+// Green is the reference channel and is never moved or filtered.
+static float4 chromaPixel(texture2d<float> src, float2 position, constant ChromaUniforms &u) {
+    float2 size = float2(float(src.get_width()), float(src.get_height()));
+    int x = int(position.x);
+    int y = int(position.y);
+    float4 original = src.read(uint2(uint(x), uint(y)));
+
+    if (u.compareMode == 1u) {
+        return original;
+    }
+    if (u.compareMode == 2u) {
+        float middle = floor(size.x * 0.5f);
+        if (abs(position.x - middle) < 1.0f) {
+            return float4(0.25f, 0.25f, 0.25f, 1.0f);
+        }
+        if (position.x < middle) {
+            return original;
+        }
+    }
+
+    float2 index = float2(float(x), float(y));
+    float2 fromCentre = (position - size * 0.5f) / (size.x * 0.5f);
+    float2 redShift = u.redOffset + fromCentre * u.redRadial;
+    float2 blueShift = u.blueOffset + fromCentre * u.blueRadial;
+
+    float red = resample(src, index - redShift, 0u, u.filterMode);
+    float blue = resample(src, index - blueShift, 2u, u.filterMode);
+    return float4(red, original[1], blue, 1.0f);
+}
+
+fragment float4 chroma_fragment(VertexOut in [[stage_in]],
+                                texture2d<float> src [[texture(0)]],
+                                constant ChromaUniforms &u [[buffer(0)]]) {
+    return chromaPixel(src, in.position.xy, u);
+}

@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+import Foundation
+
+/// Everything one session's C callbacks need.
+private final class StreamContext {
+    let decoder: VideoDecoder
+    let audio = AudioPlayer()
+
+    init(hevc: Bool, frames: FrameStore) {
+        decoder = VideoDecoder(hevc: hevc) { frames.set($0) }
+    }
+}
+
+private final class PairingContext {
+    let completion: (PairedConsole?) -> Void
+
+    init(completion: @escaping (PairedConsole?) -> Void) {
+        self.completion = completion
+    }
+}
+
+struct StreamRequest {
+    var host: String
+    var console: PairedConsole
+    var height: Int
+    var fps: Int
+    var hevc: Bool
+}
+
+enum StreamEvent {
+    case connected
+    case loginPin(wasWrong: Bool)
+    case quit(isError: Bool, text: String)
+}
+
+/// Owns the chiaki session. Call from the main thread.
+final class StreamController {
+    private let queue = DispatchQueue(label: "beastplay.session") // blocking chiaki calls
+    private let lock = NSLock()
+    private var session: OpaquePointer?
+    private var context: Unmanaged<StreamContext>?
+    private var pairing: OpaquePointer?
+    private var pairingContext: Unmanaged<PairingContext>?
+
+    /// Set once by AppModel; the C event callback reaches it on the main thread.
+    static var onEvent: ((StreamEvent) -> Void)?
+
+    // MARK: session
+
+    func start(_ request: StreamRequest, frames: FrameStore, failure: @escaping (String) -> Void) {
+        stop()
+        queue.async { [self] in
+            let context = Unmanaged.passRetained(StreamContext(hevc: request.hevc, frames: frames))
+            var params = BPConnectParams()
+            withUnsafeMutableBytes(of: &params.regist_key) { $0.copyBytes(from: request.console.registKey.prefix($0.count)) }
+            withUnsafeMutableBytes(of: &params.rp_key) { $0.copyBytes(from: request.console.rpKey.prefix($0.count)) }
+            params.height = Int32(request.height)
+            params.fps = Int32(request.fps)
+            params.hevc = request.hevc
+            params.user = context.toOpaque()
+            params.video = { user, buffer, size, _ in
+                guard let user, let buffer else { return true }
+                let context = Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue()
+                return context.decoder.decode(buffer, count: Int(size))
+            }
+            params.audio_format = { user, channels, rate in
+                guard let user else { return }
+                let context = Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue()
+                context.audio.configure(channels: Int(channels), rate: Double(rate))
+            }
+            params.audio = { user, pcm, frames in
+                guard let user, let pcm else { return }
+                let context = Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue()
+                context.audio.push(pcm, frames: Int(frames))
+            }
+            params.event = { _, event, code, text in
+                let message = text.map { String(cString: $0) } ?? ""
+                let value: StreamEvent
+                switch Int(event) {
+                case Int(BP_EVENT_CONNECTED): value = .connected
+                case Int(BP_EVENT_LOGIN_PIN): value = .loginPin(wasWrong: code != 0)
+                case Int(BP_EVENT_QUIT): value = .quit(isError: bp_quit_is_error(code), text: message)
+                default: return
+                }
+                DispatchQueue.main.async { StreamController.onEvent?(value) }
+            }
+            params.log = { _, _, message in
+                guard let message else { return }
+                let line = String(cString: message)
+                DispatchQueue.main.async { AppModel.shared.log(line) }
+            }
+
+            var created: OpaquePointer?
+            let result = request.host.withCString { host -> Int32 in
+                params.host = host
+                return bp_session_start(&params, &created)
+            }
+            guard result == 0, let created else {
+                context.release()
+                let text = String(cString: bp_error_string(result))
+                DispatchQueue.main.async { failure(text) }
+                return
+            }
+            lock.lock()
+            session = created
+            self.context = context
+            lock.unlock()
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            lock.lock()
+            let old = session
+            let oldContext = context
+            session = nil
+            context = nil
+            lock.unlock()
+            guard let old else { return }
+            bp_session_free(old) // joins the threads, so no callback can run afterwards
+            oldContext?.takeUnretainedValue().audio.stop()
+            oldContext?.release()
+        }
+    }
+
+    func send(_ pad: PadState) {
+        lock.lock(); defer { lock.unlock() }
+        guard let session else { return }
+        _ = bp_session_set_controller(session, pad.buttons, pad.l2, pad.r2,
+                                      pad.leftX, pad.leftY, pad.rightX, pad.rightY)
+    }
+
+    func sendLoginPin(_ pin: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let session else { return }
+        _ = pin.withCString { bp_session_set_login_pin(session, $0) }
+    }
+
+    // MARK: pairing and wake
+
+    func pair(host: String, accountID: String, pin: UInt32, completion: @escaping (PairedConsole?) -> Void) {
+        queue.async { [self] in
+            endPairing()
+            let context = Unmanaged.passRetained(PairingContext(completion: completion))
+            var created: OpaquePointer?
+            let result = bp_regist_start(host, accountID, pin, context.toOpaque(), { user, success, registered in
+                guard let user else { return }
+                let context = Unmanaged<PairingContext>.fromOpaque(user).takeUnretainedValue()
+                var console: PairedConsole?
+                if success, let registered {
+                    let value = registered.pointee
+                    let name = withUnsafeBytes(of: value.nickname) {
+                        String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
+                    }
+                    console = PairedConsole(
+                        nickname: name,
+                        registKey: withUnsafeBytes(of: value.regist_key) { Data($0) },
+                        rpKey: withUnsafeBytes(of: value.rp_key) { Data($0) })
+                }
+                let completion = context.completion
+                DispatchQueue.main.async { completion(console) }
+            }, { _, _, message in
+                guard let message else { return }
+                let line = String(cString: message)
+                DispatchQueue.main.async { AppModel.shared.log(line) }
+            }, &created)
+
+            guard result == 0, let created else {
+                context.release()
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            pairing = created
+            pairingContext = context
+        }
+    }
+
+    func finishPairing() {
+        queue.async { [self] in endPairing() }
+    }
+
+    private func endPairing() { // on `queue`
+        guard let pairing else { return }
+        bp_regist_free(pairing)
+        pairingContext?.release()
+        self.pairing = nil
+        pairingContext = nil
+    }
+
+    func wake(host: String, console: PairedConsole, completion: @escaping (Bool) -> Void) {
+        queue.async {
+            var key = [UInt8](repeating: 0, count: 16)
+            for (index, byte) in console.registKey.prefix(16).enumerated() { key[index] = byte }
+            let result = bp_wake(host, key)
+            DispatchQueue.main.async { completion(result == 0) }
+        }
+    }
+}

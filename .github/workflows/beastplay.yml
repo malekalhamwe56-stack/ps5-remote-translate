@@ -1,0 +1,107 @@
+name: BeastPlay iOS
+
+on:
+  push:
+    branches: [beastplay-mvp, main]
+    paths: ['BeastPlay/**', '.github/workflows/beastplay.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      HAS_SIGNING: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.BUNDLE_ID != '' }}
+    defaults:
+      run:
+        working-directory: BeastPlay
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          for tool in xcodegen cmake ninja pkg-config protoc; do
+            if ! command -v "$tool" >/dev/null; then
+              case "$tool" in
+                pkg-config) brew install pkgconf ;;
+                protoc) brew install protobuf ;;
+                *) brew install "$tool" ;;
+              esac
+            fi
+          done
+
+      - name: Cache native libraries
+        id: libs
+        uses: actions/cache/restore@v4
+        with:
+          path: BeastPlay/build/ios
+          key: ios-libs-${{ hashFiles('BeastPlay/scripts/build-ios.sh', 'BeastPlay/patches/**', 'BeastPlay/Core/**') }}
+
+      - name: Build native libraries
+        run: |
+          set -o pipefail
+          scripts/build-ios.sh 2>&1 | tee "$RUNNER_TEMP/native.log"
+
+      - name: Save native libraries
+        if: steps.libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: BeastPlay/build/ios
+          key: ${{ steps.libs.outputs.cache-primary-key }}
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # Needs no secrets: proves the app compiles and links.
+      - name: Compile check (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build -project BeastPlay.xcodeproj -scheme BeastPlay -configuration Release \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { grep -E "error:|Undefined symbol|ld:" "$RUNNER_TEMP/build.log" | head -60; exit 1; }
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+
+      # Runs only once the five repository secrets exist (see README).
+      - name: Sign and send to TestFlight
+        if: env.HAS_SIGNING == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          BUNDLE: ${{ secrets.BUNDLE_ID }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey.p8"
+          auth=(-allowProvisioningUpdates
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8"
+            -authenticationKeyID "$KEY_ID"
+            -authenticationKeyIssuerID "$ISSUER")
+          xcodebuild archive -project BeastPlay.xcodeproj -scheme BeastPlay -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/BeastPlay.xcarchive" "${auth[@]}" \
+            DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" 2>&1 | tail -60
+          sed "s/TEAM_ID_PLACEHOLDER/$TEAM/" ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/BeastPlay.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" "${auth[@]}" 2>&1 | tail -60
+
+      - name: Remove key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"

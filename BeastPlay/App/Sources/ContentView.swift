@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+import MetalKit
+import SwiftUI
+
+struct ContentView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                statusSection
+                if model.link != .idle && model.displayText == nil {
+                    Section {
+                        PhonePreview(model: model)
+                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
+                }
+                if model.console == nil {
+                    pairingSection
+                } else {
+                    consoleSection
+                    qualitySection
+                }
+                correctionSection
+                logSection
+                aboutSection
+            }
+            .navigationTitle("BeastPlay")
+        }
+        .environment(\.layoutDirection, .rightToLeft)
+    }
+
+    private var statusSection: some View {
+        Section("الحالة") {
+            LabeledContent("النظارة", value: model.displayText ?? "غير موصولة")
+            LabeledContent("يد التحكم", value: model.gamepadName ?? "غير موصولة")
+            if !model.message.isEmpty {
+                Text(model.message)
+            }
+        }
+    }
+
+    private var hostField: some View {
+        TextField("عنوان IP لجهاز PS5", text: $model.host)
+            .keyboardType(.numbersAndPunctuation)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+    }
+
+    private var pairingSection: some View {
+        Section {
+            hostField
+            TextField("PSN Account ID (Base64)", text: $model.accountID)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            TextField("رمز الربط (8 أرقام)", text: $model.pairingPin)
+                .keyboardType(.numberPad)
+            Button(model.pairing ? "جارٍ الربط…" : "اربط الجهاز") { model.pair() }
+                .disabled(model.pairing)
+        } header: {
+            Text("ربط PS5")
+        } footer: {
+            Text("على PS5: الإعدادات ← النظام ← Remote Play، فعّله ثم اختر Link Device لتحصل على الرمز. الـ Account ID يُستخرج من اسم حسابك عبر psn.flipscreen.games (خدمة خارجية يستخدمها chiaki-ng). لا تكتب كلمة مرور PSN هنا.")
+        }
+    }
+
+    private var consoleSection: some View {
+        Section(model.console?.nickname ?? "PS5") {
+            hostField
+            Button("أيقظ الجهاز") { model.wake() }
+            if model.link == .idle {
+                Button("اتصل") { model.connect() }
+            } else {
+                Button("افصل", role: .destructive) { model.disconnect() }
+            }
+            if model.needsLoginPin {
+                SecureField("رمز الدخول", text: $model.loginPin)
+                    .keyboardType(.numberPad)
+                Button("أرسل الرمز") { model.submitLoginPin() }
+            }
+            Button("انسَ هذا الجهاز", role: .destructive) { model.forget() }
+        }
+    }
+
+    private var qualitySection: some View {
+        Section("جودة البث (تُطبق عند الاتصال)") {
+            Picker("الدقة", selection: $model.height) {
+                Text("720p").tag(720)
+                Text("1080p").tag(1080)
+            }
+            Picker("الإطارات", selection: $model.fps) {
+                Text("30").tag(30)
+                Text("60").tag(60)
+            }
+            Toggle("HEVC (H.265)", isOn: $model.hevc)
+        }
+    }
+
+    private var correctionSection: some View {
+        Section {
+            slider("أحمر أفقي", $model.correction.redX)
+            slider("أحمر عمودي", $model.correction.redY)
+            slider("أزرق أفقي", $model.correction.blueX)
+            slider("أزرق عمودي", $model.correction.blueY)
+            slider("أحمر شعاعي", $model.correction.redRadial)
+            slider("أزرق شعاعي", $model.correction.blueRadial)
+            Toggle("اعرض الأصل للمقارنة", isOn: $model.showOriginal)
+            Button("صفّر القيم") { model.correction = CorrectionSettings() }
+        } header: {
+            Text("تصحيح الألوان على النظارة (بالبكسل)")
+        }
+    }
+
+    private func slider(_ title: String, _ value: Binding<Float>) -> some View {
+        VStack(alignment: .leading) {
+            LabeledContent(title, value: String(format: "%+.1f", value.wrappedValue))
+            Slider(value: value, in: -4...4, step: 0.1)
+                .environment(\.layoutDirection, .leftToRight)
+        }
+    }
+
+    private var logSection: some View {
+        Section("السجل") {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                LabeledContent("إطارات مفكوكة", value: "\(model.frames.decodedCount)")
+            }
+            DisclosureGroup("آخر الرسائل") {
+                Text(model.logLines.suffix(40).joined(separator: "\n"))
+                    .font(.caption2.monospaced())
+                    .textSelection(.enabled)
+                    .environment(\.layoutDirection, .leftToRight)
+            }
+        }
+    }
+
+    private var aboutSection: some View {
+        Section("الرخصة") {
+            Text("يعتمد على مكتبة chiaki-ng. التطبيق مرخص AGPL v3 مع استثناء OpenSSL، ومن يحصل على نسخة له حق الحصول على الكود المصدري من موزّعها. غير تابع لـ Sony أو VITURE.")
+                .font(.footnote)
+            Link("chiaki-ng", destination: URL(string: "https://github.com/streetpea/chiaki-ng")!)
+        }
+    }
+}
+
+/// Shows the stream on the phone when no glasses are connected.
+struct PhonePreview: UIViewRepresentable {
+    let model: AppModel
+
+    final class Coordinator {
+        var renderer: VideoRenderer?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: RenderCore.shared?.device)
+        view.colorPixelFormat = RenderCore.outputFormat
+        if let core = RenderCore.shared {
+            let renderer = VideoRenderer(core: core, model: model, applyCorrection: false)
+            context.coordinator.renderer = renderer
+            view.delegate = renderer
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: MTKView, context: Context) {}
+}

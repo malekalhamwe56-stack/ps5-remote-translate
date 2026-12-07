@@ -1,0 +1,33 @@
+name: BeastPlay
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  BeastPlay:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Info.plist, BridgingHeader.h]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.beastplay
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: App/BridgingHeader.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/Core
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/build/ios/lib
+        OTHER_LDFLAGS: -lbeastall -lz -framework SystemConfiguration -framework CoreFoundation -framework Security
+        ARCHS: arm64
+schemes:
+  BeastPlay:
+    build:
+      targets:
+        BeastPlay: all
+    archive:
+      config: Release

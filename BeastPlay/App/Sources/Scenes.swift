@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+import MetalKit
+import SwiftUI
+import UIKit
+
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let result = bp_init()
+        if result != 0 {
+            AppModel.shared.log("تعذر تهيئة المكتبة: \(result)")
+        }
+        return true
+    }
+}
+
+final class MainSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: windowScene)
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = ControlViewController(rootView: ContentView(model: AppModel.shared))
+        window.makeKeyAndVisible()
+        self.window = window
+        // Locking the phone would cut the picture on the glasses.
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        // iOS suspends the app and forbids GPU work here, so end the session cleanly.
+        AppModel.shared.disconnect()
+    }
+}
+
+/// Hosts the phone controls and asks iOS for the external display.
+final class ControlViewController: UIHostingController<ContentView> {
+    private var displayRegistration: Any?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // iOS 27 connects an external-display scene only after this registration.
+        if #available(iOS 27.0, *) {
+            let configuration = UISceneConfiguration()
+            configuration.delegateClass = ExternalSceneDelegate.self
+            let accessory = UISceneAccessory.externalNonInteractive(sceneConfiguration: configuration)
+            displayRegistration = registerSceneAccessory(accessory)
+        }
+    }
+}
+
+final class ExternalSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        // The default compensation rescales the picture, which would ruin per-pixel correction.
+        windowScene.screen.overscanCompensation = UIScreen.OverscanCompensation.none
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = ExternalViewController()
+        window.isHidden = false
+        self.window = window
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        window = nil
+        AppModel.shared.displayText = nil
+    }
+}
+
+/// Full-screen picture on the glasses, one drawable pixel per output pixel.
+final class ExternalViewController: UIViewController {
+    private var metalView: MTKView?
+    private var renderer: VideoRenderer?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        guard let core = RenderCore.shared else { return }
+        let metalView = MTKView(frame: view.bounds, device: core.device)
+        metalView.colorPixelFormat = RenderCore.outputFormat
+        metalView.autoResizeDrawable = false
+        let renderer = VideoRenderer(core: core, model: AppModel.shared, applyCorrection: true)
+        metalView.delegate = renderer
+        view.addSubview(metalView)
+        self.metalView = metalView
+        self.renderer = renderer
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let metalView, let screen = view.window?.windowScene?.screen else { return }
+        metalView.frame = view.bounds
+        let scale = screen.nativeScale
+        metalView.contentScaleFactor = scale
+        let size = CGSize(width: (view.bounds.width * scale).rounded(),
+                          height: (view.bounds.height * scale).rounded())
+        metalView.drawableSize = size
+        metalView.preferredFramesPerSecond = screen.maximumFramesPerSecond
+        AppModel.shared.displayText = "\(Int(size.width)) × \(Int(size.height))، حتى \(screen.maximumFramesPerSecond) Hz"
+    }
+}

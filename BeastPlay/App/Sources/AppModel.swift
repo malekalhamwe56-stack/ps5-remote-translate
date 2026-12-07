@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+import Combine
+import Foundation
+import Security
+
+struct PairedConsole: Codable, Equatable {
+    var nickname: String
+    var registKey: Data
+    var rpKey: Data
+}
+
+/// Pairing keys live in the Keychain, on this device only.
+enum ConsoleStore {
+    private static var query: [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "BeastPlay", kSecAttrAccount: "console"]
+    }
+
+    static func load() -> PairedConsole? {
+        var request = query
+        request[kSecReturnData] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(PairedConsole.self, from: data)
+    }
+
+    @discardableResult
+    static func save(_ console: PairedConsole?) -> Bool {
+        SecItemDelete(query as CFDictionary)
+        guard let console else { return true }
+        guard let data = try? JSONEncoder().encode(console) else { return false }
+        var item = query
+        item[kSecValueData] = data
+        item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+/// Offsets in external-display pixels.
+struct CorrectionSettings: Codable, Equatable {
+    var redX: Float = 0
+    var redY: Float = 0
+    var blueX: Float = 0
+    var blueY: Float = 0
+    var redRadial: Float = 0
+    var blueRadial: Float = 0
+}
+
+enum LinkState: Equatable {
+    case idle, connecting, streaming
+}
+
+/// App state. Main thread only.
+final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
+    @Published var host = UserDefaults.standard.string(forKey: "host") ?? "" {
+        didSet { UserDefaults.standard.set(host, forKey: "host") }
+    }
+    @Published var accountID = ""
+    @Published var pairingPin = ""
+    @Published var loginPin = ""
+    @Published private(set) var console = ConsoleStore.load()
+    @Published var height = 1080
+    @Published var fps = 60
+    @Published var hevc = true
+    @Published private(set) var link = LinkState.idle
+    @Published private(set) var pairing = false
+    @Published var needsLoginPin = false
+    @Published var message = ""
+    @Published var displayText: String?
+    @Published var gamepadName: String?
+    @Published var showOriginal = false
+    @Published var correction = AppModel.loadCorrection() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(correction), forKey: "correction") }
+    }
+    @Published private(set) var logLines: [String] = []
+
+    let frames = FrameStore()
+    private let stream = StreamController()
+    private var gamepad: GamepadManager?
+
+    private init() {
+        StreamController.onEvent = { [weak self] event in self?.handle(event) }
+        let gamepad = GamepadManager(
+            onState: { [weak self] state in self?.stream.send(state) },
+            onName: { [weak self] name in self?.gamepadName = name })
+        self.gamepad = gamepad
+        DispatchQueue.main.async { gamepad.start() }
+    }
+
+    private static func loadCorrection() -> CorrectionSettings {
+        guard let data = UserDefaults.standard.data(forKey: "correction"),
+              let value = try? JSONDecoder().decode(CorrectionSettings.self, from: data)
+        else { return CorrectionSettings() }
+        return value
+    }
+
+    func uniforms(applyCorrection: Bool) -> ChromaUniforms {
+        ChromaUniforms(redOffset: SIMD2(correction.redX, correction.redY),
+                       blueOffset: SIMD2(correction.blueX, correction.blueY),
+                       redRadial: correction.redRadial,
+                       blueRadial: correction.blueRadial,
+                       filterMode: 2, // sharp (Catmull-Rom)
+                       compareMode: applyCorrection && !showOriginal ? 0 : 1)
+    }
+
+    func log(_ line: String) {
+        logLines.append(line)
+        if logLines.count > 200 {
+            logLines.removeFirst(logLines.count - 200)
+        }
+    }
+
+    private var trimmedHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func pair() {
+        let id = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = pairingPin.filter(\.isNumber)
+        var parsed = [UInt8](repeating: 0, count: 8)
+        guard !trimmedHost.isEmpty else { message = "اكتب عنوان IP لجهاز PS5."; return }
+        guard bp_parse_account_id(id, &parsed) else { message = "Account ID غير صحيح (12 خانة Base64)."; return }
+        guard digits.count == 8, let pin = UInt32(digits) else { message = "رمز الربط 8 أرقام."; return }
+
+        pairing = true
+        message = "جارٍ الربط…"
+        stream.pair(host: trimmedHost, accountID: id, pin: pin) { [weak self] result in
+            guard let self else { return }
+            self.pairing = false
+            self.stream.finishPairing()
+            if let result {
+                if !ConsoleStore.save(result) {
+                    self.log("تعذر حفظ مفاتيح الربط")
+                }
+                self.console = result
+                self.pairingPin = ""
+                self.message = "تم الربط."
+            } else {
+                self.message = "فشل الربط. تأكد من العنوان والرمز، وراجع السجل."
+            }
+        }
+    }
+
+    func forget() {
+        disconnect()
+        ConsoleStore.save(nil)
+        console = nil
+    }
+
+    func wake() {
+        guard let console, !trimmedHost.isEmpty else { return }
+        stream.wake(host: trimmedHost, console: console) { [weak self] sent in
+            self?.message = sent ? "أُرسلت إشارة التشغيل. انتظر قليلاً ثم اتصل." : "تعذر إرسال إشارة التشغيل."
+        }
+    }
+
+    func connect() {
+        guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
+        frames.clear()
+        link = .connecting
+        message = "جارٍ الاتصال…"
+        let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc)
+        stream.start(request, frames: frames) { [weak self] error in
+            self?.link = .idle
+            self?.message = "تعذر بدء الاتصال: \(error)"
+        }
+    }
+
+    func disconnect() {
+        guard link != .idle else { return }
+        stream.stop()
+        link = .idle
+        needsLoginPin = false
+        frames.clear()
+        message = "انقطع الاتصال."
+    }
+
+    func submitLoginPin() {
+        stream.sendLoginPin(loginPin)
+        loginPin = ""
+        needsLoginPin = false
+    }
+
+    private func handle(_ event: StreamEvent) {
+        guard link != .idle else { return }
+        switch event {
+        case .connected:
+            link = .streaming
+            message = "متصل."
+        case .loginPin(let wasWrong):
+            needsLoginPin = true
+            message = wasWrong ? "رمز الدخول خاطئ." : "الحساب يطلب رمز الدخول."
+        case .quit(let isError, let text):
+            stream.stop()
+            link = .idle
+            frames.clear()
+            message = isError ? "انتهى الاتصال بخطأ: \(text)" : "انتهى الاتصال."
+        }
+    }
+}
