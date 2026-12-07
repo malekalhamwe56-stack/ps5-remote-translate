@@ -35,6 +35,10 @@ jobs:
       - name: Tools
         run: |
           xcodebuild -version
+          # Some images ship Xcode without the shader compiler.
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
           for tool in xcodegen cmake ninja pkg-config protoc; do
             if ! command -v "$tool" >/dev/null; then
               case "$tool" in
