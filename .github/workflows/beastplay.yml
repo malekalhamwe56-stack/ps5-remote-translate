@@ -109,7 +109,14 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/keys"
-          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey.p8"
+          # The secret may hold the .p8 text, or the Base64 of the whole file
+          # (an iPhone cannot always show a .p8 as text).
+          case "$ASC_KEY_P8" in
+            *"BEGIN PRIVATE KEY"*) printf '%s\n' "$ASC_KEY_P8" ;;
+            *) printf '%s' "$ASC_KEY_P8" | tr -d '[:space:]' | base64 --decode || true ;;
+          esac > "$RUNNER_TEMP/keys/AuthKey.p8"
+          grep -q "BEGIN PRIVATE KEY" "$RUNNER_TEMP/keys/AuthKey.p8" \
+            || { echo "::error::ASC_KEY_P8 is neither the .p8 text nor its Base64"; exit 1; }
           auth=(-allowProvisioningUpdates
             -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8"
             -authenticationKeyID "$KEY_ID"

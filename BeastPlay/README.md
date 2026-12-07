@@ -24,7 +24,7 @@
 1. **App Store Connect** ← Apps ← ‏+ ← New App. اختر Bundle ID فريداً (سجّله أولاً من developer.apple.com ← Identifiers).
 2. **App Store Connect** ← Users and Access ← Integrations ← App Store Connect API: أنشئ مفتاحاً بصلاحية Admin ونزّل ملف `.p8` (ينزل مرة واحدة).
 3. في هذا المستودع: Settings ← Secrets and variables ← Actions، وأضف:
-   - `ASC_KEY_P8`: محتوى ملف ‎.p8 كاملاً
+   - `ASC_KEY_P8`: محتوى ملف ‎.p8 كاملاً، أو ترميز Base64 للملف (من تطبيق Shortcuts: ‏Select File ثم Base64 Encode ثم Copy to Clipboard)
    - `ASC_KEY_ID`
    - `ASC_ISSUER_ID`
    - `APPLE_TEAM_ID`
