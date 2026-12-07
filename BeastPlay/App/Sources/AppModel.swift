@@ -130,13 +130,22 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(color), forKey: "color") }
     }
     @Published var showPattern = false
+    /// Experimental and never saved: every launch starts with it off.
+    @Published var frameGeneration = false {
+        didSet {
+            interpolator.setEnabled(frameGeneration)
+            Trail.note("frame generation \(frameGeneration ? "on" : "off")")
+        }
+    }
     @Published private(set) var logLines: [String] = []
 
     let frames = FrameStore()
+    let interpolator = BPInterpolator()
     private let stream = StreamController()
     private var gamepad: GamepadManager?
 
     private init() {
+        interpolator.output = { [frames] middle, frame in frames.set(frame, after: middle) }
         StreamController.onEvent = { [weak self] event in self?.handle(event) }
         let gamepad = GamepadManager(
             onState: { [weak self] state in self?.stream.send(state) },
@@ -247,12 +256,13 @@ final class AppModel: ObservableObject {
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
         Trail.begin("connect")
-        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc)")
+        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), frame generation \(frameGeneration)")
+        interpolator.reset()
         frames.clear()
         link = .connecting
         message = "جارٍ الاتصال…"
         let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc)
-        stream.start(request, frames: frames) { [weak self] error in
+        stream.start(request, onFrame: { [interpolator] in interpolator.submit($0) }) { [weak self] error in
             self?.link = .idle
             self?.message = "تعذر بدء الاتصال: \(error)"
         }
@@ -260,11 +270,18 @@ final class AppModel: ObservableObject {
 
     func disconnect() {
         guard link != .idle else { return }
+        noteMotion()
         stream.stop()
         link = .idle
         needsLoginPin = false
+        interpolator.reset()
         frames.clear()
         message = "انقطع الاتصال."
+    }
+
+    private func noteMotion() {
+        guard frameGeneration else { return }
+        Trail.note("frame generation: \(interpolator.statusText()); drawn per second \(frames.shownPerSecond)")
     }
 
     func submitLoginPin() {
@@ -283,8 +300,10 @@ final class AppModel: ObservableObject {
             needsLoginPin = true
             message = wasWrong ? "رمز الدخول خاطئ." : "الحساب يطلب رمز الدخول."
         case .quit(let isError, let text):
+            noteMotion()
             stream.stop()
             link = .idle
+            interpolator.reset()
             frames.clear()
             message = isError ? "انتهى الاتصال بخطأ: \(text)" : "انتهى الاتصال."
         }

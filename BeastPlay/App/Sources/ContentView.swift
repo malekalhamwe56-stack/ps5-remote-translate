@@ -25,6 +25,7 @@ struct ContentView: View {
                     consoleSection
                     qualitySection
                 }
+                motionSection
                 colorSection
                 correctionSection
                 capabilitySection
@@ -131,6 +132,23 @@ struct ContentView: View {
                 Text("60").tag(60)
             }
             Toggle("HEVC (H.265)", isOn: $model.hevc)
+        }
+    }
+
+    private var motionSection: some View {
+        Section {
+            Toggle("توليد إطارات بين الإطارات", isOn: $model.frameGeneration)
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.interpolator.statusText())
+                    Text("إطارات جديدة يرسمها التطبيق بالثانية: \(model.frames.shownPerSecond)")
+                }
+                .font(.footnote)
+            }
+        } header: {
+            Text("الحركة (تجريبي)")
+        } footer: {
+            Text("نموذج Apple على الآيفون يولّد إطاراً بين كل إطارين. استعمله مع بث 60 إطاراً. يزيد التأخير على اليد، وقد يظهر تشوّه حول الحركة السريعة. لعبة تعمل أصلاً بـ30 إطاراً تستفيد قليلاً. إذا بقي العدّاد قرب 60 فالشاشة لا ترسم 120: أطفئ الخيار. يحتاج iOS 26.")
         }
     }
 
@@ -248,6 +266,7 @@ struct PhonePreview: UIViewRepresentable {
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: RenderCore.shared?.device)
         view.colorPixelFormat = RenderCore.outputFormat
+        view.preferredFramesPerSecond = UIScreen.main.maximumFramesPerSecond
         if let core = RenderCore.shared {
             let renderer = VideoRenderer(core: core, model: model, applyCorrection: false)
             context.coordinator.renderer = renderer

@@ -2,3 +2,4 @@
 #include "bp_bridge.h"
 #include "bp_ring.h"
 #import "Sources/BPCapabilities.h"
+#import "Sources/BPInterpolator.h"

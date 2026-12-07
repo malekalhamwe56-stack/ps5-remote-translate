@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+import CoreVideo
 import Foundation
 
 /// Everything one session's C callbacks need.
@@ -7,8 +8,8 @@ private final class StreamContext {
     let audio = AudioPlayer()
     var sawVideo = false // touched only by chiaki's video thread
 
-    init(hevc: Bool, frames: FrameStore) {
-        decoder = VideoDecoder(hevc: hevc) { frames.set($0) }
+    init(hevc: Bool, onFrame: @escaping (CVPixelBuffer) -> Void) {
+        decoder = VideoDecoder(hevc: hevc, onFrame: onFrame)
     }
 }
 
@@ -48,10 +49,11 @@ final class StreamController {
 
     // MARK: session
 
-    func start(_ request: StreamRequest, frames: FrameStore, failure: @escaping (String) -> Void) {
+    func start(_ request: StreamRequest, onFrame: @escaping (CVPixelBuffer) -> Void,
+               failure: @escaping (String) -> Void) {
         stop()
         queue.async { [self] in
-            let context = Unmanaged.passRetained(StreamContext(hevc: request.hevc, frames: frames))
+            let context = Unmanaged.passRetained(StreamContext(hevc: request.hevc, onFrame: onFrame))
             var params = BPConnectParams()
             withUnsafeMutableBytes(of: &params.regist_key) { $0.copyBytes(from: request.console.registKey.prefix($0.count)) }
             withUnsafeMutableBytes(of: &params.rp_key) { $0.copyBytes(from: request.console.rpKey.prefix($0.count)) }

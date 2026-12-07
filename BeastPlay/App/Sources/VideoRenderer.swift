@@ -3,21 +3,48 @@ import CoreVideo
 import MetalKit
 import UIKit
 
-/// Latest decoded picture, written by the network thread and read by the renderers.
+/// Latest picture, written by the video threads and read by the renderer. With frame
+/// generation on, the generated frame is handed out once, then the decoded one.
 final class FrameStore: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer: CVPixelBuffer?
+    private var middle: CVPixelBuffer?
     private var total = 0
+    private var lastShown: ObjectIdentifier?
+    private var shown = 0
+    private var windowStart: CFTimeInterval = 0
+    private var rate = 0
 
-    func set(_ newBuffer: CVPixelBuffer) {
+    func set(_ newBuffer: CVPixelBuffer, after generated: CVPixelBuffer? = nil) {
         lock.lock(); defer { lock.unlock() }
         buffer = newBuffer
+        middle = generated
         total += 1
     }
 
-    func latest() -> CVPixelBuffer? {
+    /// What the next draw should show. Also counts how many different pictures are drawn.
+    func next() -> CVPixelBuffer? {
         lock.lock(); defer { lock.unlock() }
-        return buffer
+        let picture = middle ?? buffer
+        middle = nil
+        guard let picture else { return nil }
+        let now = CACurrentMediaTime()
+        if now - windowStart >= 1 {
+            rate = windowStart > 0 ? Int((Double(shown) / (now - windowStart)).rounded()) : 0
+            shown = 0
+            windowStart = now
+        }
+        if lastShown != ObjectIdentifier(picture) {
+            lastShown = ObjectIdentifier(picture)
+            shown += 1
+        }
+        return picture
+    }
+
+    /// Different pictures drawn by the app in the last full second.
+    var shownPerSecond: Int {
+        lock.lock(); defer { lock.unlock() }
+        return CACurrentMediaTime() - windowStart < 2 ? rate : 0
     }
 
     var decodedCount: Int {
@@ -28,7 +55,12 @@ final class FrameStore: @unchecked Sendable {
     func clear() {
         lock.lock(); defer { lock.unlock() }
         buffer = nil
+        middle = nil
         total = 0
+        lastShown = nil
+        windowStart = 0
+        shown = 0
+        rate = 0
     }
 }
 
@@ -172,7 +204,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             video.setRenderPipelineState(core.patternPipeline)
             video.setFragmentBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
             video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        } else if let frame = model.frames.latest(),
+        } else if let frame = model.frames.next(),
            let luma = planeTexture(frame, plane: 0, format: .r8Unorm),
            let chroma = planeTexture(frame, plane: 1, format: .rg8Unorm) {
             // Fit the picture without stretching; 1080p on a 1920x1200 panel stays 1:1.
