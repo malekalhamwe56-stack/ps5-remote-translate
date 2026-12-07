@@ -47,18 +47,18 @@ echo "== OpenSSL"
 )
 
 IOS=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos
-	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN
+	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN
 	-DCMAKE_INSTALL_PREFIX="$OUT" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF)
 
 echo "== Opus"
 cmake -S "$SRC/opus" -B "$WORK/opus" "${IOS[@]}" -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF >/dev/null
-cmake --build "$WORK/opus" --target install >/dev/null
+cmake --build "$WORK/opus" --target install
 
 echo "== libevent"
 cmake -S "$SRC/libevent" -B "$WORK/libevent" "${IOS[@]}" -DEVENT__LIBRARY_TYPE=STATIC \
 	-DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_MBEDTLS=ON -DEVENT__DISABLE_TESTS=ON \
 	-DEVENT__DISABLE_REGRESS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON >/dev/null
-cmake --build "$WORK/libevent" --target install >/dev/null
+cmake --build "$WORK/libevent" --target install
 
 echo "== chiaki-ng and bridge"
 python3 -m venv "$WORK/venv"

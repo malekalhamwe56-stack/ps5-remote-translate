@@ -9,9 +9,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: beastplay-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: xcode-27
+    # xcode-27 makes the TestFlight build. The Intel pool (older Xcode) only checks that
+    # everything compiles, for the times GitHub has no Apple-silicon Mac to give.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       HAS_SIGNING: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.BUNDLE_ID != '' }}
@@ -40,12 +50,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: BeastPlay/build/ios
-          key: ios-libs-${{ hashFiles('BeastPlay/scripts/build-ios.sh', 'BeastPlay/patches/**', 'BeastPlay/Core/**') }}
+          key: ios-libs-${{ matrix.runner }}-${{ hashFiles('BeastPlay/scripts/build-ios.sh', 'BeastPlay/patches/**', 'BeastPlay/Core/**') }}
 
       - name: Build native libraries
         run: |
           set -o pipefail
-          scripts/build-ios.sh 2>&1 | tee "$RUNNER_TEMP/native.log"
+          scripts/build-ios.sh 2>&1 | tee "$RUNNER_TEMP/native.log" \
+            || { scripts/ci-errors.sh "$RUNNER_TEMP/native.log"; exit 1; }
 
       - name: Save native libraries
         if: steps.libs.outputs.cache-hit != 'true'
@@ -61,16 +72,20 @@ jobs:
       - name: Compile check (unsigned)
         run: |
           set -o pipefail
+          extra=()
+          if [ "$(xcodebuild -version | awk 'NR==1 {print int($2)}')" -lt 27 ]; then
+            extra=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BP_SDK_BEFORE_27')
+          fi
           xcodebuild build -project BeastPlay.xcodeproj -scheme BeastPlay -configuration Release \
-            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 \
-            || { grep -E "error:|Undefined symbol|ld:" "$RUNNER_TEMP/build.log" | head -60; exit 1; }
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO "${extra[@]}" > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { scripts/ci-errors.sh "$RUNNER_TEMP/build.log"; exit 1; }
           grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
 
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
+          name: build-logs-${{ matrix.runner }}
           path: |
             ${{ runner.temp }}/native.log
             ${{ runner.temp }}/build.log
@@ -78,7 +93,7 @@ jobs:
 
       # Runs only once the five repository secrets exist (see README).
       - name: Sign and send to TestFlight
-        if: env.HAS_SIGNING == 'true'
+        if: matrix.runner == 'xcode-27' && env.HAS_SIGNING == 'true'
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           KEY_ID: ${{ secrets.ASC_KEY_ID }}

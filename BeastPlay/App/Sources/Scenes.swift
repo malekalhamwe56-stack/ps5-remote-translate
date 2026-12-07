@@ -43,12 +43,15 @@ final class ControlViewController: UIHostingController<ContentView> {
     override func viewDidLoad() {
         super.viewDidLoad()
         // iOS 27 connects an external-display scene only after this registration.
+        // BP_SDK_BEFORE_27 is set only by the compile check that uses an older Xcode.
+        #if !BP_SDK_BEFORE_27
         if #available(iOS 27.0, *) {
             let configuration = UISceneConfiguration()
             configuration.delegateClass = ExternalSceneDelegate.self
             let accessory = UISceneAccessory.externalNonInteractive(sceneConfiguration: configuration)
             displayRegistration = registerSceneAccessory(accessory)
         }
+        #endif
     }
 }
 
