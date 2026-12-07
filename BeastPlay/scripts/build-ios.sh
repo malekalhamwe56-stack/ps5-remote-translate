@@ -16,12 +16,11 @@ OPENSSL_TAG=openssl-3.5.10
 OPUS_TAG=v1.5.2
 LIBEVENT_TAG=release-2.1.12-stable
 
-if [ -f "$OUT/lib/libbeastall.a" ]; then
-	echo "Native libraries already built."
-	exit 0
-fi
-rm -rf "$SRC" "$OUT" "$WORK"
-mkdir -p "$SRC" "$OUT" "$WORK"
+# OpenSSL, Opus and libevent are slow to build, so they are kept in $OUT (cached in CI)
+# until their versions change. chiaki-ng and the bridge are rebuilt every time.
+DEPS_STAMP="$OUT/.deps-$OPENSSL_TAG-$OPUS_TAG-$LIBEVENT_TAG-ios$IOS_MIN"
+rm -rf "$SRC" "$WORK" "$OUT/lib/libbeastall.a"
+mkdir -p "$SRC" "$WORK"
 
 clone() { git clone --quiet --depth 1 --branch "$2" "$1" "$SRC/$3"; }
 
@@ -32,6 +31,14 @@ git -C "$SRC/chiaki-ng" checkout --quiet FETCH_HEAD
 git -C "$SRC/chiaki-ng" submodule update --quiet --init --depth 1 \
 	third-party/nanopb third-party/jerasure third-party/gf-complete third-party/curl
 git -C "$SRC/chiaki-ng" apply "$ROOT/patches/ios-deployment-target.patch"
+
+IOS=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos
+	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN
+	-DCMAKE_INSTALL_PREFIX="$OUT" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF)
+
+if [ ! -f "$DEPS_STAMP" ]; then
+rm -rf "$OUT"
+mkdir -p "$OUT"
 
 clone https://github.com/openssl/openssl "$OPENSSL_TAG" openssl
 clone https://github.com/xiph/opus "$OPUS_TAG" opus
@@ -46,10 +53,6 @@ echo "== OpenSSL"
 	make install_dev >/dev/null
 )
 
-IOS=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos
-	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN
-	-DCMAKE_INSTALL_PREFIX="$OUT" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF)
-
 echo "== Opus"
 cmake -S "$SRC/opus" -B "$WORK/opus" "${IOS[@]}" -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF >/dev/null
 cmake --build "$WORK/opus" --target install
@@ -59,6 +62,11 @@ cmake -S "$SRC/libevent" -B "$WORK/libevent" "${IOS[@]}" -DEVENT__LIBRARY_TYPE=S
 	-DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_MBEDTLS=ON -DEVENT__DISABLE_TESTS=ON \
 	-DEVENT__DISABLE_REGRESS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON >/dev/null
 cmake --build "$WORK/libevent" --target install
+
+touch "$DEPS_STAMP"
+else
+	echo "OpenSSL, Opus and libevent already built."
+fi
 
 echo "== chiaki-ng and bridge"
 python3 -m venv "$WORK/venv"

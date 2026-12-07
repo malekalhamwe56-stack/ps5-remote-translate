@@ -50,7 +50,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: BeastPlay/build/ios
-          key: ios-libs-${{ matrix.runner }}-${{ hashFiles('BeastPlay/scripts/build-ios.sh', 'BeastPlay/patches/**', 'BeastPlay/Core/**') }}
+          key: ios-libs-${{ matrix.runner }}-${{ hashFiles('BeastPlay/scripts/build-ios.sh') }}
+          restore-keys: ios-libs-${{ matrix.runner }}-
 
       - name: Build native libraries
         run: |
@@ -59,7 +60,8 @@ jobs:
             || { scripts/ci-errors.sh "$RUNNER_TEMP/native.log"; exit 1; }
 
       - name: Save native libraries
-        if: steps.libs.outputs.cache-hit != 'true'
+        # Also after a failed build: the stamp file marks what is complete.
+        if: ${{ !cancelled() && steps.libs.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: BeastPlay/build/ios

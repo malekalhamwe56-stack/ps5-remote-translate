@@ -23,6 +23,10 @@ option(BP_FETCH_DEPS "Let chiaki-ng download json-c and miniupnpc" ON)
 set(CHIAKI_LIB_JSONC_EXTERNAL_PROJECT ${BP_FETCH_DEPS} CACHE BOOL "" FORCE)
 set(CHIAKI_LIB_MINIUPNPC_EXTERNAL_PROJECT ${BP_FETCH_DEPS} CACHE BOOL "" FORCE)
 
+# chiaki-ng calls pkg_search_module for libevent without loading PkgConfig in that
+# directory when json-c and miniupnpc are fetched, so load it here for every subdirectory.
+find_package(PkgConfig REQUIRED)
+
 add_subdirectory("${CHIAKI_SOURCE_DIR}" chiaki)
 
 add_library(beastcore STATIC bp_bridge.c bp_annexb.c bp_ring.c)
