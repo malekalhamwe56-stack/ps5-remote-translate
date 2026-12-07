@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @State private var signingIn = false
 
     var body: some View {
         NavigationStack {
@@ -54,6 +55,13 @@ struct ContentView: View {
             TextField("PSN Account ID (Base64)", text: $model.accountID)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+            Button("جلب Account ID بتسجيل الدخول إلى PlayStation") { signingIn = true }
+                .sheet(isPresented: $signingIn) {
+                    PSNSignInSheet { accountID in
+                        model.accountID = accountID
+                        model.message = "تم جلب Account ID."
+                    }
+                }
             TextField("رمز الربط (8 أرقام)", text: $model.pairingPin)
                 .keyboardType(.numberPad)
             Button(model.pairing ? "جارٍ الربط…" : "اربط الجهاز") { model.pair() }
@@ -61,7 +69,7 @@ struct ContentView: View {
         } header: {
             Text("ربط PS5")
         } footer: {
-            Text("على PS5: الإعدادات ← النظام ← Remote Play، فعّله ثم اختر Link Device لتحصل على الرمز. الـ Account ID يُستخرج من اسم حسابك عبر psn.flipscreen.games (خدمة خارجية يستخدمها chiaki-ng). لا تكتب كلمة مرور PSN هنا.")
+            Text("على PS5: الإعدادات ← النظام ← Remote Play، فعّله ثم اختر Link Device لتحصل على الرمز. الـ Account ID: استخدم زر تسجيل الدخول أو الصقه يدوياً. الزر يفتح صفحة Sony، بطريقة غير رسمية يستخدمها chiaki-ng ولا تعتمدها Sony. لا يحفظ التطبيق كلمة المرور ولا رموز الدخول.")
         }
     }
 
