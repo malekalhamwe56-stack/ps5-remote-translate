@@ -112,6 +112,8 @@ final class AppModel: ObservableObject {
     @Published var height = 1080
     @Published var fps = 60
     @Published var hevc = true
+    /// Experimental, never saved, applied when connecting.
+    @Published var hdr = false
     /// 0 asks for the engine's default for the resolution.
     @Published var bitrate = 0
     @Published private(set) var link = LinkState.idle
@@ -148,6 +150,12 @@ final class AppModel: ObservableObject {
     }
     /// Written by the renderer; not published, the screen reads it once a second.
     var supersampleText = ""
+    /// What the picture is and how it is shown, written by the renderer.
+    var pictureText = "" {
+        didSet {
+            if pictureText != oldValue && !pictureText.isEmpty { Trail.note("picture: \(pictureText)") }
+        }
+    }
     @Published private(set) var logLines: [String] = []
 
     let frames = FrameStore()
@@ -267,12 +275,13 @@ final class AppModel: ObservableObject {
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
         Trail.begin("connect")
-        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), bitrate \(bitrate) kbps, frame generation \(frameGeneration)")
+        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), HDR \(hdr && hevc), bitrate \(bitrate) kbps, frame generation \(frameGeneration)")
         interpolator.reset()
         frames.clear()
+        pictureText = ""
         link = .connecting
         message = "جارٍ الاتصال…"
-        let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc, bitrate: bitrate)
+        let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc, hdr: hdr && hevc, bitrate: bitrate)
         stream.start(request, onFrame: { [interpolator] in interpolator.submit($0) }) { [weak self] error in
             self?.link = .idle
             self?.message = "تعذر بدء الاتصال: \(error)"

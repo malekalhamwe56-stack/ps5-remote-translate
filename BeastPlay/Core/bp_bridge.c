@@ -188,7 +188,10 @@ int bp_session_start(const BPConnectParams *params, BPSession **out)
 		params->fps == 30 ? CHIAKI_VIDEO_FPS_PRESET_30 : CHIAKI_VIDEO_FPS_PRESET_60);
 	if(params->bitrate_kbps)
 		info.video_profile.bitrate = params->bitrate_kbps;
-	info.video_profile.codec = params->hevc ? CHIAKI_CODEC_H265 : CHIAKI_CODEC_H264;
+	if(!params->hevc)
+		info.video_profile.codec = CHIAKI_CODEC_H264;
+	else
+		info.video_profile.codec = params->hdr ? CHIAKI_CODEC_H265_HDR : CHIAKI_CODEC_H265;
 	info.video_profile_auto_downgrade = true;
 	info.packet_loss_max = 0.05;
 	info.enable_idr_on_fec_failure = true;

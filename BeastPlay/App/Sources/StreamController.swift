@@ -8,8 +8,8 @@ private final class StreamContext {
     let audio = AudioPlayer()
     var sawVideo = false // touched only by chiaki's video thread
 
-    init(hevc: Bool, onFrame: @escaping (CVPixelBuffer) -> Void) {
-        decoder = VideoDecoder(hevc: hevc, onFrame: onFrame)
+    init(hevc: Bool, hdr: Bool, onFrame: @escaping (CVPixelBuffer) -> Void) {
+        decoder = VideoDecoder(hevc: hevc, tenBit: hdr, onFrame: onFrame)
     }
 }
 
@@ -27,6 +27,7 @@ struct StreamRequest {
     var height: Int
     var fps: Int
     var hevc: Bool
+    var hdr: Bool
     var bitrate: Int // kbps, 0 for the default
 }
 
@@ -54,13 +55,14 @@ final class StreamController {
                failure: @escaping (String) -> Void) {
         stop()
         queue.async { [self] in
-            let context = Unmanaged.passRetained(StreamContext(hevc: request.hevc, onFrame: onFrame))
+            let context = Unmanaged.passRetained(StreamContext(hevc: request.hevc, hdr: request.hdr, onFrame: onFrame))
             var params = BPConnectParams()
             withUnsafeMutableBytes(of: &params.regist_key) { $0.copyBytes(from: request.console.registKey.prefix($0.count)) }
             withUnsafeMutableBytes(of: &params.rp_key) { $0.copyBytes(from: request.console.rpKey.prefix($0.count)) }
             params.height = Int32(request.height)
             params.fps = Int32(request.fps)
             params.hevc = request.hevc
+            params.hdr = request.hdr
             params.bitrate_kbps = .init(request.bitrate)
             params.user = context.toOpaque()
             params.video = { user, buffer, size, _ in

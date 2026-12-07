@@ -157,6 +157,7 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	unsigned long long _generated;
 	unsigned long long _skipped;
 	NSString *_reason;
+	BOOL _otherFormat;       // the stream is not 8-bit, so frames pass through
 }
 
 - (instancetype)init
@@ -195,12 +196,14 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	_generated = 0;
 	_skipped = 0;
 	_reason = nil;
+	_otherFormat = NO;
 	[_lock unlock];
 }
 
 - (void)reset
 {
 	[_lock lock];
+	_otherFormat = NO;
 	if (_state != BPStateFailed)
 		[self dropEngineLocked];
 	[_lock unlock];
@@ -211,7 +214,20 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	size_t width = CVPixelBufferGetWidth(frame);
 	size_t height = CVPixelBufferGetHeight(frame);
 
+	if (CVPixelBufferGetPixelFormatType(frame) != kBPFormat) {
+		// Converting a 10-bit HDR picture to 8-bit would lose what makes it HDR.
+		[_lock lock];
+		_otherFormat = YES;
+		if (_state != BPStateOff)
+			[self dropEngineLocked];
+		[_lock unlock];
+		if (self.output)
+			self.output(NULL, frame);
+		return;
+	}
+
 	[_lock lock];
+	_otherFormat = NO;
 	if (_enabled && (width != _width || height != _height) && _state != BPStateOff)
 		[self dropEngineLocked];
 	if (_enabled && _state == BPStateOff)
@@ -304,6 +320,8 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	NSString *text;
 	if (!_enabled)
 		text = @"متوقف";
+	else if (_otherFormat)
+		text = @"لا يعمل مع بث HDR (10-bit)";
 	else if (_state == BPStateFailed)
 		text = [NSString stringWithFormat:@"تعذر: %@", _reason ?: @""];
 	else if (_state == BPStateLoading)

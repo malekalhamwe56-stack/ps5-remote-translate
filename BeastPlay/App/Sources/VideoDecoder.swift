@@ -11,14 +11,16 @@ private final class DecodeResult: @unchecked Sendable {
 /// Hardware H.264/HEVC decoding. Used from chiaki's video thread only.
 final class VideoDecoder {
     private let hevc: Bool
+    private let tenBit: Bool
     private let onFrame: (CVPixelBuffer) -> Void
     private var parameterSets: [UInt32: Data] = [:]
     private var format: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
     private var scratch: [UInt8] = []
 
-    init(hevc: Bool, onFrame: @escaping (CVPixelBuffer) -> Void) {
+    init(hevc: Bool, tenBit: Bool, onFrame: @escaping (CVPixelBuffer) -> Void) {
         self.hevc = hevc
+        self.tenBit = tenBit
         self.onFrame = onFrame
     }
 
@@ -139,7 +141,8 @@ final class VideoDecoder {
         guard status == noErr, let description else { return }
 
         let attributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                                                     : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferMetalCompatibilityKey: true
         ]
         var created: VTDecompressionSession?

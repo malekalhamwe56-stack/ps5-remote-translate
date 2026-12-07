@@ -100,33 +100,100 @@ static float3 grade(float3 c, constant GradeUniforms &g) {
     return saturate(mix(float3(l), c, 1.0f + g.vibrance * (1.0f - spread)));
 }
 
-// BT.709, video range, 8-bit bi-planar input. Output stays gamma-encoded.
-fragment float4 video_fragment(VideoVertex in [[stage_in]],
-                               texture2d<float> luma [[texture(0)]],
-                               texture2d<float> chroma [[texture(1)]],
-                               constant GradeUniforms &g [[buffer(0)]]) {
+// `scale` turns a sample into its 8-bit equivalent: 1 for 8-bit input, 65535/65280 for 10-bit
+// input held in the upper bits of 16. The same offsets then fit both.
+
+// Brightness of one output pixel, resized and sharpened on request.
+static float lumaAt(texture2d<float> luma, float2 uv, constant GradeUniforms &g) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float lumaValue = g.upscaling > 0.5f ? catmullRom9(luma, s, in.uv) : luma.sample(s, in.uv).r;
+    float value = g.upscaling > 0.5f ? catmullRom9(luma, s, uv) : luma.sample(s, uv).r;
 
     if (g.sharpness > 0.0f) { // brightness only, so it adds no colour fringes
         float2 d = 1.0f / float2(luma.get_width(), luma.get_height());
-        float n = luma.sample(s, in.uv - float2(0.0f, d.y)).r;
-        float so = luma.sample(s, in.uv + float2(0.0f, d.y)).r;
-        float w = luma.sample(s, in.uv - float2(d.x, 0.0f)).r;
-        float e = luma.sample(s, in.uv + float2(d.x, 0.0f)).r;
-        float low = min(lumaValue, min(min(n, so), min(w, e)));
-        float high = max(lumaValue, max(max(n, so), max(w, e)));
+        float n = luma.sample(s, uv - float2(0.0f, d.y)).r;
+        float so = luma.sample(s, uv + float2(0.0f, d.y)).r;
+        float w = luma.sample(s, uv - float2(d.x, 0.0f)).r;
+        float e = luma.sample(s, uv + float2(d.x, 0.0f)).r;
+        float low = min(value, min(min(n, so), min(w, e)));
+        float high = max(value, max(max(n, so), max(w, e)));
         float margin = 0.25f * (high - low) * g.sharpness; // limits halos
-        lumaValue = clamp(lumaValue + g.sharpness * (4.0f * lumaValue - n - so - w - e),
-                          low - margin, high + margin);
+        value = clamp(value + g.sharpness * (4.0f * value - n - so - w - e),
+                      low - margin, high + margin);
     }
+    return value;
+}
 
-    float y = (lumaValue - 16.0f / 255.0f) * (255.0f / 219.0f);
-    float2 c = (chroma.sample(s, in.uv).rg - 128.0f / 255.0f) * (255.0f / 224.0f);
+static float lumaRange(float value) {
+    return (value - 16.0f / 255.0f) * (255.0f / 219.0f);
+}
+
+static float2 chromaRange(float2 value) {
+    return (value - 128.0f / 255.0f) * (255.0f / 224.0f);
+}
+
+// BT.709, video range, bi-planar input. Output stays gamma-encoded.
+fragment float4 video_fragment(VideoVertex in [[stage_in]],
+                               texture2d<float> luma [[texture(0)]],
+                               texture2d<float> chroma [[texture(1)]],
+                               constant GradeUniforms &g [[buffer(0)]],
+                               constant float &scale [[buffer(1)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float y = lumaRange(lumaAt(luma, in.uv, g) * scale);
+    float2 c = chromaRange(chroma.sample(s, in.uv).rg * scale);
     float3 rgb = float3(y + 1.5748f * c.y,
                         y - 0.1873f * c.x - 0.4681f * c.y,
                         y + 1.8556f * c.x);
     return float4(grade(saturate(rgb), g), 1.0f);
+}
+
+// BT.2020 Y'CbCr to R'G'B', still PQ-encoded.
+static float3 bt2020(float y, float2 c) {
+    return saturate(float3(y + 1.4746f * c.y,
+                           y - 0.16455f * c.x - 0.57135f * c.y,
+                           y + 1.8814f * c.x));
+}
+
+// HDR10 for an HDR screen: the PQ values go to a PQ layer unchanged. No colour adjustments.
+fragment float4 hdr_fragment(VideoVertex in [[stage_in]],
+                             texture2d<float> luma [[texture(0)]],
+                             texture2d<float> chroma [[texture(1)]],
+                             constant GradeUniforms &g [[buffer(0)]],
+                             constant float &scale [[buffer(1)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float y = lumaRange(lumaAt(luma, in.uv, g) * scale);
+    float2 c = chromaRange(chroma.sample(s, in.uv).rg * scale);
+    return float4(bt2020(y, c), 1.0f);
+}
+
+// HDR10 on an SDR screen: PQ to light (SMPTE ST 2084), BT.2020 to BT.709, highlights
+// rolled off above 0.75 of SDR white (203 nits), then sRGB and the usual adjustments.
+fragment float4 tonemap_fragment(VideoVertex in [[stage_in]],
+                                 texture2d<float> luma [[texture(0)]],
+                                 texture2d<float> chroma [[texture(1)]],
+                                 constant GradeUniforms &g [[buffer(0)]],
+                                 constant float &scale [[buffer(1)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float y = lumaRange(lumaAt(luma, in.uv, g) * scale);
+    float2 c = chromaRange(chroma.sample(s, in.uv).rg * scale);
+
+    float3 p = pow(bt2020(y, c), float3(1.0f / 78.84375f));
+    float3 light = pow(max(p - 0.8359375f, float3(0.0f)) / (18.8515625f - 18.6875f * p),
+                       float3(1.0f / 0.1593017578125f)) * (10000.0f / 203.0f);
+
+    float3 rgb = float3( 1.6605f * light.r - 0.5876f * light.g - 0.0728f * light.b,
+                        -0.1246f * light.r + 1.1329f * light.g - 0.0083f * light.b,
+                        -0.0182f * light.r - 0.1006f * light.g + 1.1187f * light.b);
+    rgb = max(rgb, float3(0.0f));
+
+    const float knee = 0.75f;
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    if (peak > knee) {
+        float t = (peak - knee) / (1.0f - knee);
+        rgb *= (knee + (1.0f - knee) * t / (1.0f + t)) / peak;
+    }
+    float3 encoded = select(1.055f * pow(rgb, float3(1.0f / 2.4f)) - 0.055f,
+                            rgb * 12.92f, rgb <= 0.0031308f);
+    return float4(grade(saturate(encoded), g), 1.0f);
 }
 
 // Calibration pattern: 2 px white lines every 120 px, symmetric around the centre.

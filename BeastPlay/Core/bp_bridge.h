@@ -32,6 +32,7 @@ typedef struct {
 	int fps;               // 30 or 60
 	uint32_t bitrate_kbps; // 0 keeps chiaki's preset
 	bool hevc;
+	bool hdr; // ask a PS5 for HDR10; needs hevc
 	void *user;
 	BPVideoFn video;
 	BPAudioFormatFn audio_format;

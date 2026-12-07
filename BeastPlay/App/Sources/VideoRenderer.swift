@@ -98,6 +98,7 @@ struct GradeUniforms {
 final class RenderCore {
     static let shared: RenderCore? = RenderCore()
     static let outputFormat: MTLPixelFormat = .bgra8Unorm_srgb
+    static let hdrFormat: MTLPixelFormat = .bgr10a2Unorm // holds PQ values
 
     let device: any MTLDevice
     let queue: any MTLCommandQueue
@@ -105,6 +106,9 @@ final class RenderCore {
     let chromaPipeline: any MTLRenderPipelineState
     let patternPipeline: any MTLRenderPipelineState
     let resamplePipeline: any MTLRenderPipelineState
+    let tonemapPipeline: any MTLRenderPipelineState
+    let hdrVideoPipeline: any MTLRenderPipelineState
+    let hdrChromaPipeline: any MTLRenderPipelineState
     let textureCache: CVMetalTextureCache
 
     private init?() {
@@ -127,6 +131,9 @@ final class RenderCore {
               let chroma = pipeline("chroma_vertex", "chroma_fragment", Self.outputFormat),
               let pattern = pipeline("video_vertex", "pattern_fragment", .bgra8Unorm),
               let resample = pipeline("video_vertex", "resample_fragment", .bgra8Unorm),
+              let tonemap = pipeline("video_vertex", "tonemap_fragment", .bgra8Unorm),
+              let hdrVideo = pipeline("video_vertex", "hdr_fragment", Self.hdrFormat),
+              let hdrChroma = pipeline("chroma_vertex", "chroma_fragment", Self.hdrFormat),
               let cache
         else { return nil }
 
@@ -136,6 +143,9 @@ final class RenderCore {
         chromaPipeline = chroma
         patternPipeline = pattern
         resamplePipeline = resample
+        tonemapPipeline = tonemap
+        hdrVideoPipeline = hdrVideo
+        hdrChromaPipeline = hdrChroma
         textureCache = cache
     }
 }
@@ -230,14 +240,30 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
-    private func ensureTarget(width: Int, height: Int) {
-        if corrected?.width == width, corrected?.height == height { return }
+    private func ensureTarget(width: Int, height: Int, hdr: Bool) {
+        let format = hdr ? RenderCore.hdrFormat : RenderCore.outputFormat
+        if let corrected, corrected.width == width, corrected.height == height,
+           corrected.pixelFormat == format { return }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: RenderCore.outputFormat, width: width, height: height, mipmapped: false)
+            pixelFormat: format, width: width, height: height, mipmapped: false)
         descriptor.usage = [.renderTarget, .shaderRead, .pixelFormatView]
         descriptor.storageMode = .private
         corrected = core.device.makeTexture(descriptor: descriptor)
-        raw = corrected?.makeTextureView(pixelFormat: .bgra8Unorm)
+        raw = hdr ? corrected : corrected?.makeTextureView(pixelFormat: .bgra8Unorm)
+    }
+
+    /// Switches the view's layer between ordinary output and HDR10 (PQ) output.
+    private func configure(_ view: MTKView, hdr: Bool) {
+        let format = hdr ? RenderCore.hdrFormat : RenderCore.outputFormat
+        if view.colorPixelFormat == format { return }
+        view.colorPixelFormat = format
+        guard let layer = view.layer as? CAMetalLayer else { return }
+        layer.wantsExtendedDynamicRangeContent = hdr
+        layer.colorspace = hdr ? CGColorSpace(name: CGColorSpace.itur_2100_PQ) : nil
+        // Assumes a 1000-nit master; lets the system roll off what the screen cannot reach.
+        layer.edrMetadata = hdr && CAEDRMetadata.isAvailable
+            ? CAEDRMetadata.hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 100)
+            : nil
     }
 
     private func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat) -> CVMetalTexture? {
@@ -254,7 +280,24 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         let width = Int(view.drawableSize.width)
         let height = Int(view.drawableSize.height)
         guard width > 0, height > 0 else { return }
-        ensureTarget(width: width, height: height)
+
+        // The picture decides the output format, so look at it before asking for a drawable.
+        let pattern = applyCorrection && model.showPattern // glasses only
+        let frame = pattern ? nil : model.frames.next()
+        let tenBit = frame.map {
+            CVPixelBufferGetPixelFormatType($0) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        } ?? false
+        let transfer = frame.flatMap { CVBufferCopyAttachment($0, kCVImageBufferTransferFunctionKey, nil) } as? String
+        let pq = tenBit && transfer == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
+        let headroom = view.window?.windowScene?.screen.potentialEDRHeadroom ?? 1
+        let hdrOutput = pq && headroom > 1.5 && !model.showOriginal
+        if frame != nil {
+            let source = pq ? "10-bit HDR10 (PQ)" : tenBit ? "10-bit دون PQ" : "8-bit SDR"
+            let shown = hdrOutput ? "معروض HDR" : pq ? "محوّل إلى SDR" : "معروض SDR"
+            model.pictureText = "الوارد \(source)، \(shown)، هامش الشاشة \(String(format: "%.1f", Double(headroom)))"
+        }
+        configure(view, hdr: hdrOutput)
+        ensureTarget(width: width, height: height, hdr: hdrOutput)
 
         guard let corrected, let raw,
               let screenPass = view.currentRenderPassDescriptor,
@@ -262,23 +305,26 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
               let commands = core.queue.makeCommandBuffer()
         else { return }
 
-        let pattern = applyCorrection && model.showPattern // glasses only
-        let frame = pattern ? nil : model.frames.next()
-        let luma = frame.flatMap { planeTexture($0, plane: 0, format: .r8Unorm) }
-        let chroma = frame.flatMap { planeTexture($0, plane: 1, format: .rg8Unorm) }
+        let luma = frame.flatMap { planeTexture($0, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm) }
+        let chroma = frame.flatMap { planeTexture($0, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm) }
 
         func convert(_ encoder: any MTLRenderCommandEncoder, upscaling: Bool) {
             guard let luma, let chroma else { return }
-            encoder.setRenderPipelineState(core.videoPipeline)
+            encoder.setRenderPipelineState(hdrOutput ? core.hdrVideoPipeline
+                                           : pq ? core.tonemapPipeline : core.videoPipeline)
             encoder.setFragmentTexture(CVMetalTextureGetTexture(luma), index: 0)
             encoder.setFragmentTexture(CVMetalTextureGetTexture(chroma), index: 1)
             var grade = model.gradeUniforms(upscaling: upscaling)
             encoder.setFragmentBytes(&grade, length: MemoryLayout<GradeUniforms>.stride, index: 0)
+            var scale: Float = tenBit ? 65535.0 / 65280.0 : 1
+            encoder.setFragmentBytes(&scale, length: MemoryLayout<Float>.stride, index: 1)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
 
         var enlarged: (any MTLTexture)?
-        if model.supersample && !model.showOriginal, let frame, luma != nil, chroma != nil {
+        if model.supersample && tenBit {
+            model.supersampleText = "لا يعمل مع بث HDR (10-bit)"
+        } else if model.supersample && !model.showOriginal, let frame, luma != nil, chroma != nil {
             let sourceWidth = CVPixelBufferGetWidth(frame)
             let sourceHeight = CVPixelBufferGetHeight(frame)
             if supersampler?.matches(width: sourceWidth, height: sourceHeight) != true {
@@ -333,7 +379,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 
         guard let output = commands.makeRenderCommandEncoder(descriptor: screenPass) else { return }
         var uniforms = model.uniforms(applyCorrection: applyCorrection)
-        output.setRenderPipelineState(core.chromaPipeline)
+        output.setRenderPipelineState(hdrOutput ? core.hdrChromaPipeline : core.chromaPipeline)
         output.setFragmentTexture(corrected, index: 0)
         output.setFragmentBytes(&uniforms, length: MemoryLayout<ChromaUniforms>.stride, index: 0)
         output.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)

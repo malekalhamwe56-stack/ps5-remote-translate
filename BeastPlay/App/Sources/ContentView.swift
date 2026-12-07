@@ -6,6 +6,7 @@ import UIKit
 struct ContentView: View {
     @ObservedObject var model: AppModel
     @State private var signingIn = false
+    @State private var fullScreen = false
 
     var body: some View {
         NavigationStack {
@@ -14,9 +15,16 @@ struct ContentView: View {
                 diagnosticsSection
                 if model.link != .idle && model.displayText == nil {
                     Section {
-                        PhonePreview(model: model)
-                            .aspectRatio(16 / 9, contentMode: .fit)
-                            .environment(\.layoutDirection, .leftToRight)
+                        if !fullScreen { // one picture at a time
+                            PhonePreview(model: model)
+                                .aspectRatio(16 / 9, contentMode: .fit)
+                                .environment(\.layoutDirection, .leftToRight)
+                        }
+                        Button("ملء الشاشة على الآيفون") { fullScreen = true }
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Text(model.pictureText.isEmpty ? "ينتظر الفيديو" : model.pictureText)
+                                .font(.footnote)
+                        }
                     }
                 }
                 if model.console == nil {
@@ -34,8 +42,30 @@ struct ContentView: View {
                 aboutSection
             }
             .navigationTitle("BeastPlay")
+            .fullScreenCover(isPresented: $fullScreen) { fullScreenPicture }
         }
         .environment(\.layoutDirection, .rightToLeft)
+    }
+
+    private var fullScreenPicture: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            PhonePreview(model: model)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+            Button {
+                fullScreen = false
+            } label: {
+                Image(systemName: "xmark.circle.fill").font(.title)
+            }
+            .accessibilityLabel("اخرج من ملء الشاشة")
+            .tint(.white.opacity(0.35))
+            .padding()
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
     }
 
     private var statusSection: some View {
@@ -138,6 +168,12 @@ struct ContentView: View {
                 Text("50 Mbps").tag(50000)
             }
             Toggle("HEVC (H.265)", isOn: $model.hevc)
+            Toggle("HDR10 (تجريبي)", isOn: $model.hdr)
+                .disabled(!model.hevc)
+            if model.hdr && model.hevc {
+                Text("فعّل HDR في إعدادات PS5. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
+                    .font(.footnote)
+            }
         }
     }
 
