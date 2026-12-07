@@ -9,30 +9,43 @@ struct PairedConsole: Codable, Equatable {
     var rpKey: Data
 }
 
-/// Pairing keys live in the Keychain, on this device only.
-enum ConsoleStore {
-    private static var query: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "BeastPlay", kSecAttrAccount: "console"]
+/// Keychain items, readable on this device only.
+enum SecureStore {
+    private static func query(_ account: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "BeastPlay", kSecAttrAccount: account]
     }
 
-    static func load() -> PairedConsole? {
-        var request = query
+    static func load(_ account: String) -> Data? {
+        var request = query(account)
         request[kSecReturnData] = true
         var result: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(PairedConsole.self, from: data)
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    /// Passing nil deletes the item.
+    @discardableResult
+    static func save(_ data: Data?, as account: String) -> Bool {
+        SecItemDelete(query(account) as CFDictionary)
+        guard let data else { return true }
+        var item = query(account)
+        item[kSecValueData] = data
+        item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+/// Pairing keys.
+enum ConsoleStore {
+    static func load() -> PairedConsole? {
+        SecureStore.load("console").flatMap { try? JSONDecoder().decode(PairedConsole.self, from: $0) }
     }
 
     @discardableResult
     static func save(_ console: PairedConsole?) -> Bool {
-        SecItemDelete(query as CFDictionary)
-        guard let console else { return true }
+        guard let console else { return SecureStore.save(nil, as: "console") }
         guard let data = try? JSONEncoder().encode(console) else { return false }
-        var item = query
-        item[kSecValueData] = data
-        item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        return SecureStore.save(data, as: "console")
     }
 }
 
@@ -57,7 +70,9 @@ final class AppModel: ObservableObject {
     @Published var host = UserDefaults.standard.string(forKey: "host") ?? "" {
         didSet { UserDefaults.standard.set(host, forKey: "host") }
     }
-    @Published var accountID = ""
+    @Published var accountID = SecureStore.load("account-id").map { String(decoding: $0, as: UTF8.self) } ?? "" {
+        didSet { rememberAccountID() }
+    }
     @Published var pairingPin = ""
     @Published var loginPin = ""
     @Published private(set) var console = ConsoleStore.load()
@@ -115,6 +130,18 @@ final class AppModel: ObservableObject {
     }
 
     private var trimmedHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Keeps a complete Account ID so a failed pairing does not need a new sign-in.
+    /// Emptying the field deletes it. The pairing PIN is never kept.
+    private func rememberAccountID() {
+        let id = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parsed = [UInt8](repeating: 0, count: 8)
+        if id.isEmpty {
+            SecureStore.save(nil, as: "account-id")
+        } else if bp_parse_account_id(id, &parsed) {
+            SecureStore.save(Data(id.utf8), as: "account-id")
+        }
+    }
 
     func pair() {
         Trail.begin("pair")

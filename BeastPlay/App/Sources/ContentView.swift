@@ -85,6 +85,9 @@ struct ContentView: View {
                         model.message = "تم جلب Account ID."
                     }
                 }
+            if !model.accountID.isEmpty {
+                Button("امسح Account ID المحفوظ", role: .destructive) { model.accountID = "" }
+            }
             TextField("رمز الربط (8 أرقام)", text: $model.pairingPin)
                 .keyboardType(.numberPad)
             Button(model.pairing ? "جارٍ الربط…" : "اربط الجهاز") { model.pair() }
@@ -92,7 +95,7 @@ struct ContentView: View {
         } header: {
             Text("ربط PS5")
         } footer: {
-            Text("على PS5: الإعدادات ← النظام ← Remote Play، فعّله ثم اختر Link Device لتحصل على الرمز. الـ Account ID: استخدم زر تسجيل الدخول أو الصقه يدوياً. الزر يفتح صفحة Sony، بطريقة غير رسمية يستخدمها chiaki-ng ولا تعتمدها Sony. لا يحفظ التطبيق كلمة المرور ولا رموز الدخول.")
+            Text("على PS5: الإعدادات ← النظام ← Remote Play، فعّله ثم اختر Link Device لتحصل على الرمز. الـ Account ID: استخدم زر تسجيل الدخول أو الصقه يدوياً. الزر يفتح صفحة Sony، بطريقة غير رسمية يستخدمها chiaki-ng ولا تعتمدها Sony. لا يحفظ التطبيق كلمة المرور ولا رموز الدخول. يُحفظ Account ID فقط، في Keychain على هذا الهاتف.")
         }
     }
 
