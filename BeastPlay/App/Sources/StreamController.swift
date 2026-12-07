@@ -27,6 +27,7 @@ struct StreamRequest {
     var height: Int
     var fps: Int
     var hevc: Bool
+    var bitrate: Int // kbps, 0 for the default
 }
 
 enum StreamEvent {
@@ -60,6 +61,7 @@ final class StreamController {
             params.height = Int32(request.height)
             params.fps = Int32(request.fps)
             params.hevc = request.hevc
+            params.bitrate_kbps = .init(request.bitrate)
             params.user = context.toOpaque()
             params.video = { user, buffer, size, _ in
                 guard let user, let buffer else { return true }

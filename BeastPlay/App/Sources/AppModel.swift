@@ -112,6 +112,8 @@ final class AppModel: ObservableObject {
     @Published var height = 1080
     @Published var fps = 60
     @Published var hevc = true
+    /// 0 asks for the engine's default for the resolution.
+    @Published var bitrate = 0
     @Published private(set) var link = LinkState.idle
     @Published private(set) var pairing = false
     @Published var needsLoginPin = false
@@ -256,12 +258,12 @@ final class AppModel: ObservableObject {
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
         Trail.begin("connect")
-        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), frame generation \(frameGeneration)")
+        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), bitrate \(bitrate) kbps, frame generation \(frameGeneration)")
         interpolator.reset()
         frames.clear()
         link = .connecting
         message = "جارٍ الاتصال…"
-        let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc)
+        let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc, bitrate: bitrate)
         stream.start(request, onFrame: { [interpolator] in interpolator.submit($0) }) { [weak self] error in
             self?.link = .idle
             self?.message = "تعذر بدء الاتصال: \(error)"

@@ -122,7 +122,7 @@ struct ContentView: View {
     }
 
     private var qualitySection: some View {
-        Section("جودة البث (تُطبق عند الاتصال)") {
+        Section("جودة البث (تُطبق عند الاتصال)") { // higher bitrate: less compression, needs a strong network
             Picker("الدقة", selection: $model.height) {
                 Text("720p").tag(720)
                 Text("1080p").tag(1080)
@@ -130,6 +130,11 @@ struct ContentView: View {
             Picker("الإطارات", selection: $model.fps) {
                 Text("30").tag(30)
                 Text("60").tag(60)
+            }
+            Picker("معدل البت", selection: $model.bitrate) {
+                Text("تلقائي").tag(0)
+                Text("30 Mbps").tag(30000)
+                Text("50 Mbps").tag(50000)
             }
             Toggle("HEVC (H.265)", isOn: $model.hevc)
         }
@@ -141,7 +146,7 @@ struct ContentView: View {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.interpolator.statusText())
-                    Text("إطارات جديدة يرسمها التطبيق بالثانية: \(model.frames.shownPerSecond)")
+                    Text("إطارات يرسمها التطبيق بالثانية (تشمل المكررة): \(model.frames.shownPerSecond)")
                 }
                 .font(.footnote)
             }
