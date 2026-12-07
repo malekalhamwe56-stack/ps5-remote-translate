@@ -59,6 +59,39 @@ struct CorrectionSettings: Codable, Equatable {
     var blueRadial: Float = 0
 }
 
+/// Picture adjustments. The defaults leave the picture unchanged.
+struct ColorSettings: Codable, Equatable {
+    var exposure: Float = 0
+    var contrast: Float = 1
+    var saturation: Float = 1
+    var vibrance: Float = 0
+    var temperature: Float = 0
+    var tint: Float = 0
+    var shadows: Float = 0
+    var highlights: Float = 0
+    var gamma: Float = 1
+    var black: Float = 0
+    var gainR: Float = 1
+    var gainG: Float = 1
+    var gainB: Float = 1
+    var hue: Float = 0
+    var sharpness: Float = 0
+
+    static let presets: [ColorPreset] = [
+        ColorPreset(name: "الأصلي", value: ColorSettings()),
+        ColorPreset(name: "حيوي", value: ColorSettings(contrast: 1.08, saturation: 1.15, vibrance: 0.25, sharpness: 0.3)),
+        ColorPreset(name: "سينمائي", value: ColorSettings(contrast: 1.1, saturation: 0.92, temperature: 0.15, shadows: -0.1, black: 0.01)),
+        ColorPreset(name: "رؤية بالظلام", value: ColorSettings(shadows: 0.6, gamma: 1.15, sharpness: 0.2)),
+        ColorPreset(name: "دافئ", value: ColorSettings(exposure: -0.1, temperature: 0.35)),
+    ]
+}
+
+struct ColorPreset: Identifiable {
+    let name: String
+    let value: ColorSettings
+    var id: String { name }
+}
+
 enum LinkState: Equatable {
     case idle, connecting, streaming
 }
@@ -91,6 +124,10 @@ final class AppModel: ObservableObject {
     @Published var correction = AppModel.loadCorrection() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(correction), forKey: "correction") }
     }
+    @Published var color = AppModel.loadColor() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(color), forKey: "color") }
+    }
+    @Published var showPattern = false
     @Published private(set) var logLines: [String] = []
 
     let frames = FrameStore()
@@ -111,6 +148,22 @@ final class AppModel: ObservableObject {
               let value = try? JSONDecoder().decode(CorrectionSettings.self, from: data)
         else { return CorrectionSettings() }
         return value
+    }
+
+    private static func loadColor() -> ColorSettings {
+        guard let data = UserDefaults.standard.data(forKey: "color"),
+              let value = try? JSONDecoder().decode(ColorSettings.self, from: data)
+        else { return ColorSettings() }
+        return value
+    }
+
+    func gradeUniforms(upscaling: Bool) -> GradeUniforms {
+        let c = showOriginal ? ColorSettings() : color
+        return GradeUniforms(exposure: c.exposure, contrast: c.contrast, saturation: c.saturation,
+                             vibrance: c.vibrance, temperature: c.temperature, tint: c.tint,
+                             shadows: c.shadows, highlights: c.highlights, gamma: c.gamma, black: c.black,
+                             gainR: c.gainR, gainG: c.gainG, gainB: c.gainB, hue: c.hue,
+                             sharpness: c.sharpness, upscaling: upscaling && !showOriginal ? 1 : 0)
     }
 
     func uniforms(applyCorrection: Bool) -> ChromaUniforms {

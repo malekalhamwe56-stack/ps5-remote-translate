@@ -25,7 +25,9 @@ struct ContentView: View {
                     consoleSection
                     qualitySection
                 }
+                colorSection
                 correctionSection
+                capabilitySection
                 logSection
                 aboutSection
             }
@@ -132,25 +134,78 @@ struct ContentView: View {
         }
     }
 
-    private var correctionSection: some View {
+    private var colorSection: some View {
         Section {
-            slider("أحمر أفقي", $model.correction.redX)
-            slider("أحمر عمودي", $model.correction.redY)
-            slider("أزرق أفقي", $model.correction.blueX)
-            slider("أزرق عمودي", $model.correction.blueY)
-            slider("أحمر شعاعي", $model.correction.redRadial)
-            slider("أزرق شعاعي", $model.correction.blueRadial)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(ColorSettings.presets) { preset in
+                        Button(preset.name) { model.color = preset.value }
+                            .buttonStyle(.bordered)
+                    }
+                }
+            }
             Toggle("اعرض الأصل للمقارنة", isOn: $model.showOriginal)
-            Button("صفّر القيم") { model.correction = CorrectionSettings() }
+            slider("الحدة", $model.color.sharpness, 0...1, 0.05)
+            DisclosureGroup("تعديل دقيق") {
+                slider("السطوع (تعريض)", $model.color.exposure, -1...1, 0.05)
+                slider("التباين", $model.color.contrast, 0.5...1.5, 0.01)
+                slider("التشبّع", $model.color.saturation, 0...2, 0.02)
+                slider("حيوية الألوان", $model.color.vibrance, -1...1, 0.05)
+                slider("الحرارة", $model.color.temperature, -1...1, 0.05)
+                slider("الصبغة", $model.color.tint, -1...1, 0.05)
+                slider("الظلال", $model.color.shadows, -0.5...1, 0.05)
+                slider("الإضاءات العالية", $model.color.highlights, -1...1, 0.05)
+                slider("غاما", $model.color.gamma, 0.7...1.4, 0.01)
+                slider("مستوى الأسود", $model.color.black, 0...0.1, 0.002)
+                slider("قناة الأحمر", $model.color.gainR, 0.7...1.3, 0.01)
+                slider("قناة الأخضر", $model.color.gainG, 0.7...1.3, 0.01)
+                slider("قناة الأزرق", $model.color.gainB, 0.7...1.3, 0.01)
+                slider("تدوير اللون (درجة)", $model.color.hue, -180...180, 1)
+            }
         } header: {
-            Text("تصحيح الألوان على النظارة (بالبكسل)")
+            Text("الصورة والألوان")
+        } footer: {
+            Text("تُطبّق على الصورة التي يرسمها التطبيق. التكبير يعمل فقط عندما تكون الشاشة أكبر من دقة البث.")
         }
     }
 
-    private func slider(_ title: String, _ value: Binding<Float>) -> some View {
+    private var correctionSection: some View {
+        Section {
+            Toggle("نمط المعايرة على النظارة", isOn: $model.showPattern)
+            slider("أحمر أفقي", $model.correction.redX, -4...4, 0.1)
+            slider("أحمر عمودي", $model.correction.redY, -4...4, 0.1)
+            slider("أزرق أفقي", $model.correction.blueX, -4...4, 0.1)
+            slider("أزرق عمودي", $model.correction.blueY, -4...4, 0.1)
+            slider("أحمر شعاعي", $model.correction.redRadial, -4...4, 0.1)
+            slider("أزرق شعاعي", $model.correction.blueRadial, -4...4, 0.1)
+            Button("صفّر القيم") { model.correction = CorrectionSettings() }
+        } header: {
+            Text("تصحيح الانحراف اللوني على النظارة (بالبكسل)")
+        } footer: {
+            Text("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي.")
+        }
+    }
+
+    private var capabilitySection: some View {
+        Section {
+            Button("انسخ تقرير قدرات الآيفون") {
+                UIPasteboard.general.string = BPCapabilityReport()
+                    + "phone screen max Hz: \(UIScreen.main.maximumFramesPerSecond)\n"
+                    + "external screen: \(model.displayText ?? "not connected")\n"
+                model.message = "نُسخ التقرير. الصقه في المحادثة."
+            }
+        } header: {
+            Text("الذكاء الاصطناعي")
+        } footer: {
+            Text("يسأل النظام عمّا يدعمه جهازك من تكبير ذكي وتوليد إطارات، دون تشغيلها. وصّل النظارة قبل النسخ.")
+        }
+    }
+
+    private func slider(_ title: String, _ value: Binding<Float>,
+                        _ range: ClosedRange<Float>, _ step: Float) -> some View {
         VStack(alignment: .leading) {
-            LabeledContent(title, value: String(format: "%+.1f", value.wrappedValue))
-            Slider(value: value, in: -4...4, step: 0.1)
+            LabeledContent(title, value: String(format: step < 0.01 ? "%+.3f" : "%+.2f", value.wrappedValue))
+            Slider(value: value, in: range, step: step)
                 .environment(\.layoutDirection, .leftToRight)
         }
     }

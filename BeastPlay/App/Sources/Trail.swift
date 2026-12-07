@@ -33,6 +33,8 @@ enum Trail {
 
     /// Safe to call from any thread.
     static func note(_ line: String) {
+        // The library dumps raw console messages as hex rows; they are noise and not needed.
+        if line.hasPrefix("offset ") || line.hasPrefix("    ") { return }
         // The console's session identifier is not needed for diagnosis.
         let hidden = line.range(of: "session id", options: .caseInsensitive) != nil
         let text = "\(clock.string(from: Date())) \(hidden ? "(line hidden)" : line)\n"

@@ -42,6 +42,26 @@ struct ChromaUniforms {
     var compareMode: UInt32
 }
 
+/// Must match `GradeUniforms` in VideoShader.metal (16 floats).
+struct GradeUniforms {
+    var exposure: Float
+    var contrast: Float
+    var saturation: Float
+    var vibrance: Float
+    var temperature: Float
+    var tint: Float
+    var shadows: Float
+    var highlights: Float
+    var gamma: Float
+    var black: Float
+    var gainR: Float
+    var gainG: Float
+    var gainB: Float
+    var hue: Float
+    var sharpness: Float
+    var upscaling: Float
+}
+
 final class RenderCore {
     static let shared: RenderCore? = RenderCore()
     static let outputFormat: MTLPixelFormat = .bgra8Unorm_srgb
@@ -50,6 +70,7 @@ final class RenderCore {
     let queue: any MTLCommandQueue
     let videoPipeline: any MTLRenderPipelineState
     let chromaPipeline: any MTLRenderPipelineState
+    let patternPipeline: any MTLRenderPipelineState
     let textureCache: CVMetalTextureCache
 
     private init?() {
@@ -70,6 +91,7 @@ final class RenderCore {
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
         guard let video = pipeline("video_vertex", "video_fragment", .bgra8Unorm),
               let chroma = pipeline("chroma_vertex", "chroma_fragment", Self.outputFormat),
+              let pattern = pipeline("video_vertex", "pattern_fragment", .bgra8Unorm),
               let cache
         else { return nil }
 
@@ -77,6 +99,7 @@ final class RenderCore {
         self.queue = queue
         videoPipeline = video
         chromaPipeline = chroma
+        patternPipeline = pattern
         textureCache = cache
     }
 }
@@ -87,7 +110,8 @@ private final class GPURetainer: @unchecked Sendable {
     init(_ objects: [AnyObject]) { self.objects = objects }
 }
 
-/// Pass 1 converts the video to RGB at output size; pass 2 applies the colour correction.
+/// Pass 1 converts, sharpens and grades the video at output size (or draws the calibration
+/// pattern); pass 2 corrects the colour fringes.
 final class VideoRenderer: NSObject, MTKViewDelegate {
     private let core: RenderCore
     private let model: AppModel
@@ -143,7 +167,12 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         videoPass.colorAttachments[0].storeAction = .store
 
         guard let video = commands.makeRenderCommandEncoder(descriptor: videoPass) else { return }
-        if let frame = model.frames.latest(),
+        if applyCorrection && model.showPattern { // glasses only
+            var size = SIMD2<Float>(Float(width), Float(height))
+            video.setRenderPipelineState(core.patternPipeline)
+            video.setFragmentBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        } else if let frame = model.frames.latest(),
            let luma = planeTexture(frame, plane: 0, format: .r8Unorm),
            let chroma = planeTexture(frame, plane: 1, format: .rg8Unorm) {
             // Fit the picture without stretching; 1080p on a 1920x1200 panel stays 1:1.
@@ -158,6 +187,8 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             video.setRenderPipelineState(core.videoPipeline)
             video.setFragmentTexture(CVMetalTextureGetTexture(luma), index: 0)
             video.setFragmentTexture(CVMetalTextureGetTexture(chroma), index: 1)
+            var grade = model.gradeUniforms(upscaling: fittedWidth > sourceWidth + 0.5)
+            video.setFragmentBytes(&grade, length: MemoryLayout<GradeUniforms>.stride, index: 0)
             video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             // Keep the pixel buffer and its textures alive until the GPU is done.
             let retained = GPURetainer([frame, luma, chroma])
