@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 import CoreVideo
+import MetalFX
 import MetalKit
 import UIKit
 
@@ -103,6 +104,7 @@ final class RenderCore {
     let videoPipeline: any MTLRenderPipelineState
     let chromaPipeline: any MTLRenderPipelineState
     let patternPipeline: any MTLRenderPipelineState
+    let resamplePipeline: any MTLRenderPipelineState
     let textureCache: CVMetalTextureCache
 
     private init?() {
@@ -124,6 +126,7 @@ final class RenderCore {
         guard let video = pipeline("video_vertex", "video_fragment", .bgra8Unorm),
               let chroma = pipeline("chroma_vertex", "chroma_fragment", Self.outputFormat),
               let pattern = pipeline("video_vertex", "pattern_fragment", .bgra8Unorm),
+              let resample = pipeline("video_vertex", "resample_fragment", .bgra8Unorm),
               let cache
         else { return nil }
 
@@ -132,6 +135,7 @@ final class RenderCore {
         videoPipeline = video
         chromaPipeline = chroma
         patternPipeline = pattern
+        resamplePipeline = resample
         textureCache = cache
     }
 }
@@ -142,6 +146,71 @@ private final class GPURetainer: @unchecked Sendable {
     init(_ objects: [AnyObject]) { self.objects = objects }
 }
 
+/// Experimental: the converted picture is enlarged by Apple's MetalFX spatial scaler (not a
+/// machine-learning model) to 3840x2160, and the screen pass then shrinks it to the screen.
+private final class Supersampler {
+    private let input: any MTLTexture
+    private let scaler: any MTLFXSpatialScaler
+    let output: any MTLTexture
+    private var done: (ObjectIdentifier, Int)?
+
+    init?(device: any MTLDevice, width: Int, height: Int) {
+        // 1080p becomes 3840x2160; smaller streams are doubled.
+        let factor = height >= 1080 ? 3840.0 / Double(width) : 2.0
+        let outputWidth = Int((Double(width) * factor).rounded())
+        let outputHeight = Int((Double(height) * factor).rounded())
+        let descriptor = MTLFXSpatialScalerDescriptor()
+        descriptor.inputWidth = width
+        descriptor.inputHeight = height
+        descriptor.outputWidth = outputWidth
+        descriptor.outputHeight = outputHeight
+        descriptor.colorTextureFormat = .bgra8Unorm
+        descriptor.outputTextureFormat = .bgra8Unorm
+        descriptor.colorProcessingMode = .perceptual
+        guard MTLFXSpatialScalerDescriptor.supportsDevice(device),
+              let scaler = descriptor.makeSpatialScaler(device: device)
+        else { return nil }
+
+        func texture(_ w: Int, _ h: Int, _ usage: MTLTextureUsage) -> (any MTLTexture)? {
+            let texture = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            texture.usage = usage
+            texture.storageMode = .private
+            return device.makeTexture(descriptor: texture)
+        }
+        guard let input = texture(width, height, scaler.colorTextureUsage.union([.renderTarget, .shaderRead])),
+              let output = texture(outputWidth, outputHeight, scaler.outputTextureUsage.union(.shaderRead))
+        else { return nil }
+        self.scaler = scaler
+        self.input = input
+        self.output = output
+    }
+
+    func matches(width: Int, height: Int) -> Bool {
+        input.width == width && input.height == height
+    }
+
+    /// Converts and enlarges a picture once; drawing the same one again reuses the result.
+    func encode(_ commands: any MTLCommandBuffer, picture: ObjectIdentifier, count: Int,
+                convert: (any MTLRenderCommandEncoder) -> Void) -> Bool {
+        if let done, done == (picture, count) { return true }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = input
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        convert(encoder)
+        encoder.endEncoding()
+        scaler.colorTexture = input
+        scaler.outputTexture = output
+        scaler.inputContentWidth = input.width
+        scaler.inputContentHeight = input.height
+        scaler.encode(commandBuffer: commands)
+        done = (picture, count)
+        return true
+    }
+}
+
 /// Pass 1 converts, sharpens and grades the video at output size (or draws the calibration
 /// pattern); pass 2 corrects the colour fringes.
 final class VideoRenderer: NSObject, MTKViewDelegate {
@@ -150,6 +219,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     private let applyCorrection: Bool
     private var corrected: (any MTLTexture)?   // sRGB view, read by pass 2
     private var raw: (any MTLTexture)?         // same memory, written by pass 1
+    private var supersampler: Supersampler?
 
     init(core: RenderCore, model: AppModel, applyCorrection: Bool) {
         self.core = core
@@ -192,6 +262,40 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
               let commands = core.queue.makeCommandBuffer()
         else { return }
 
+        let pattern = applyCorrection && model.showPattern // glasses only
+        let frame = pattern ? nil : model.frames.next()
+        let luma = frame.flatMap { planeTexture($0, plane: 0, format: .r8Unorm) }
+        let chroma = frame.flatMap { planeTexture($0, plane: 1, format: .rg8Unorm) }
+
+        func convert(_ encoder: any MTLRenderCommandEncoder, upscaling: Bool) {
+            guard let luma, let chroma else { return }
+            encoder.setRenderPipelineState(core.videoPipeline)
+            encoder.setFragmentTexture(CVMetalTextureGetTexture(luma), index: 0)
+            encoder.setFragmentTexture(CVMetalTextureGetTexture(chroma), index: 1)
+            var grade = model.gradeUniforms(upscaling: upscaling)
+            encoder.setFragmentBytes(&grade, length: MemoryLayout<GradeUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+
+        var enlarged: (any MTLTexture)?
+        if model.supersample && !model.showOriginal, let frame, luma != nil, chroma != nil {
+            let sourceWidth = CVPixelBufferGetWidth(frame)
+            let sourceHeight = CVPixelBufferGetHeight(frame)
+            if supersampler?.matches(width: sourceWidth, height: sourceHeight) != true {
+                supersampler = Supersampler(device: core.device, width: sourceWidth, height: sourceHeight)
+            }
+            if let supersampler,
+               supersampler.encode(commands, picture: ObjectIdentifier(frame), count: model.frames.decodedCount,
+                                   convert: { convert($0, upscaling: false) }) {
+                enlarged = supersampler.output
+                model.supersampleText = "عالج \(supersampler.output.width)×\(supersampler.output.height)، وعرض على \(width)×\(height)"
+            } else {
+                model.supersampleText = "المكبّر غير متاح"
+            }
+        } else if !model.supersample {
+            supersampler = nil
+        }
+
         let videoPass = MTLRenderPassDescriptor()
         videoPass.colorAttachments[0].texture = raw
         videoPass.colorAttachments[0].loadAction = .clear
@@ -199,14 +303,12 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         videoPass.colorAttachments[0].storeAction = .store
 
         guard let video = commands.makeRenderCommandEncoder(descriptor: videoPass) else { return }
-        if applyCorrection && model.showPattern { // glasses only
+        if pattern {
             var size = SIMD2<Float>(Float(width), Float(height))
             video.setRenderPipelineState(core.patternPipeline)
             video.setFragmentBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
             video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        } else if let frame = model.frames.next(),
-           let luma = planeTexture(frame, plane: 0, format: .r8Unorm),
-           let chroma = planeTexture(frame, plane: 1, format: .rg8Unorm) {
+        } else if let frame, let luma, let chroma {
             // Fit the picture without stretching; 1080p on a 1920x1200 panel stays 1:1.
             let sourceWidth = Double(CVPixelBufferGetWidth(frame))
             let sourceHeight = Double(CVPixelBufferGetHeight(frame))
@@ -216,12 +318,13 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             video.setViewport(MTLViewport(originX: ((Double(width) - fittedWidth) / 2).rounded(.down),
                                           originY: ((Double(height) - fittedHeight) / 2).rounded(.down),
                                           width: fittedWidth, height: fittedHeight, znear: 0, zfar: 1))
-            video.setRenderPipelineState(core.videoPipeline)
-            video.setFragmentTexture(CVMetalTextureGetTexture(luma), index: 0)
-            video.setFragmentTexture(CVMetalTextureGetTexture(chroma), index: 1)
-            var grade = model.gradeUniforms(upscaling: fittedWidth > sourceWidth + 0.5)
-            video.setFragmentBytes(&grade, length: MemoryLayout<GradeUniforms>.stride, index: 0)
-            video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            if let enlarged {
+                video.setRenderPipelineState(core.resamplePipeline)
+                video.setFragmentTexture(enlarged, index: 0)
+                video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            } else {
+                convert(video, upscaling: fittedWidth > sourceWidth + 0.5)
+            }
             // Keep the pixel buffer and its textures alive until the GPU is done.
             let retained = GPURetainer([frame, luma, chroma])
             commands.addCompletedHandler { @Sendable _ in _ = retained }

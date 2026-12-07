@@ -137,3 +137,10 @@ fragment float4 pattern_fragment(VideoVertex in [[stage_in]],
     float on = (m.x < 2.0f || m.y < 2.0f) ? 1.0f : 0.0f;
     return float4(float3(on), 1.0f);
 }
+
+// Draws an already converted picture. At exactly half size each output pixel is the mean of four.
+fragment float4 resample_fragment(VideoVertex in [[stage_in]],
+                                  texture2d<float> picture [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    return picture.sample(s, in.uv);
+}

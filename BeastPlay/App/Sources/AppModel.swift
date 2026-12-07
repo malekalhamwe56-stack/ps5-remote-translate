@@ -139,6 +139,15 @@ final class AppModel: ObservableObject {
             Trail.note("frame generation \(frameGeneration ? "on" : "off")")
         }
     }
+    /// Experimental 4K processing, never saved.
+    @Published var supersample = false {
+        didSet {
+            supersampleText = ""
+            Trail.note("4K processing \(supersample ? "on" : "off")")
+        }
+    }
+    /// Written by the renderer; not published, the screen reads it once a second.
+    var supersampleText = ""
     @Published private(set) var logLines: [String] = []
 
     let frames = FrameStore()

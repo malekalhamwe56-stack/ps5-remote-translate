@@ -26,6 +26,7 @@ struct ContentView: View {
                     qualitySection
                 }
                 motionSection
+                claritySection
                 colorSection
                 correctionSection
                 capabilitySection
@@ -154,6 +155,22 @@ struct ContentView: View {
             Text("الحركة (تجريبي)")
         } footer: {
             Text("نموذج Apple على الآيفون يولّد إطاراً بين كل إطارين. استعمله مع بث 60 إطاراً. يزيد التأخير على اليد، وقد يظهر تشوّه حول الحركة السريعة. لعبة تعمل أصلاً بـ30 إطاراً تستفيد قليلاً. إذا بقي العدّاد قرب 60 فالشاشة لا ترسم 120: أطفئ الخيار. يحتاج iOS 26.")
+        }
+    }
+
+    private var claritySection: some View {
+        Section {
+            Toggle("معالجة 4K ثم تصغير للشاشة", isOn: $model.supersample)
+            if model.supersample {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(model.supersampleText.isEmpty ? "ينتظر الفيديو" : model.supersampleText)
+                        .font(.footnote)
+                }
+            }
+        } header: {
+            Text("الوضوح (تجريبي)")
+        } footer: {
+            Text("مكبّر Apple (MetalFX) على معالج الرسوميات يكبّر الصورة، ثم تُصغَّر إلى دقة شاشتك. ليس ذكاءً اصطناعياً، والشاشة لا تعرض 4K، وقد يكون الفرق صغيراً. يزيد الحرارة واستهلاك البطارية.")
         }
     }
 
