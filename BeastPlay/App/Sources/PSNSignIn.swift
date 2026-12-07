@@ -186,6 +186,7 @@ private struct PSNWebView: UIViewRepresentable {
                 return .cancel
             }
             if action.targetFrame?.isMainFrame == true {
+                Trail.note("page \(url.host ?? "")") // host only: the address carries codes
                 parent.onHost(url.host ?? "")
             }
             return .allow

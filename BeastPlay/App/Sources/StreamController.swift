@@ -5,6 +5,7 @@ import Foundation
 private final class StreamContext {
     let decoder: VideoDecoder
     let audio = AudioPlayer()
+    var sawVideo = false // touched only by chiaki's video thread
 
     init(hevc: Bool, frames: FrameStore) {
         decoder = VideoDecoder(hevc: hevc) { frames.set($0) }
@@ -61,12 +62,18 @@ final class StreamController {
             params.video = { user, buffer, size, _ in
                 guard let user, let buffer else { return true }
                 let context = Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue()
+                if !context.sawVideo {
+                    context.sawVideo = true
+                    Trail.note("first video data, \(size) bytes")
+                }
                 return context.decoder.decode(buffer, count: Int(size))
             }
             params.audio_format = { user, channels, rate in
                 guard let user else { return }
                 let context = Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue()
+                Trail.note("audio format \(channels) ch, \(rate) Hz")
                 context.audio.configure(channels: Int(channels), rate: Double(rate))
+                Trail.note("audio ready")
             }
             params.audio = { user, pcm, frames in
                 guard let user, let pcm else { return }
@@ -82,19 +89,23 @@ final class StreamController {
                 case Int(BP_EVENT_QUIT): value = .quit(isError: bp_quit_is_error(code), text: message)
                 default: return
                 }
+                Trail.note("session event \(event), code \(code) \(message)")
                 DispatchQueue.main.async { StreamController.onEvent?(value) }
             }
             params.log = { _, _, message in
                 guard let message else { return }
                 let line = String(cString: message)
+                Trail.note(line)
                 DispatchQueue.main.async { AppModel.shared.log(line) }
             }
 
             var created: OpaquePointer?
+            Trail.note("starting session")
             let result = request.host.withCString { host -> Int32 in
                 params.host = host
                 return bp_session_start(&params, &created)
             }
+            Trail.note("session start returned \(result)")
             guard result == 0, let created else {
                 context.release()
                 let text = String(cString: bp_error_string(result))
@@ -143,7 +154,9 @@ final class StreamController {
             endPairing()
             let context = Unmanaged.passRetained(PairingContext(completion: completion))
             var created: OpaquePointer?
+            Trail.note("starting pairing")
             let result = bp_regist_start(host, accountID, pin, context.toOpaque(), { user, success, registered in
+                Trail.note("pairing finished, success \(success)")
                 guard let user else { return }
                 let context = Unmanaged<PairingContext>.fromOpaque(user).takeUnretainedValue()
                 var console: PairedConsole?
@@ -158,12 +171,15 @@ final class StreamController {
                         rpKey: withUnsafeBytes(of: value.rp_key) { Data($0) })
                 }
                 let completion = context.completion
+                Trail.note("handing the result to the screen")
                 DispatchQueue.main.async { completion(console) }
             }, { _, _, message in
                 guard let message else { return }
                 let line = String(cString: message)
+                Trail.note(line)
                 DispatchQueue.main.async { AppModel.shared.log(line) }
             }, &created)
+            Trail.note("pairing start returned \(result)")
 
             guard result == 0, let created else {
                 context.release()
@@ -182,6 +198,7 @@ final class StreamController {
     private func endPairing() { // on `queue`
         guard let pairing else { return }
         bp_regist_free(pairing)
+        Trail.note("pairing closed")
         pairingContext?.release()
         self.pairing = nil
         pairingContext = nil

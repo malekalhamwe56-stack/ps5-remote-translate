@@ -67,7 +67,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var link = LinkState.idle
     @Published private(set) var pairing = false
     @Published var needsLoginPin = false
-    @Published var message = ""
+    @Published var message = "" {
+        didSet { Trail.note("message: \(message)") }
+    }
     @Published var displayText: String?
     @Published var gamepadName: String?
     @Published var showOriginal = false
@@ -115,6 +117,7 @@ final class AppModel: ObservableObject {
     private var trimmedHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func pair() {
+        Trail.begin("pair")
         let id = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
         let digits = pairingPin.filter(\.isNumber)
         var parsed = [UInt8](repeating: 0, count: 8)
@@ -124,13 +127,18 @@ final class AppModel: ObservableObject {
 
         pairing = true
         message = "جارٍ الربط…"
+        Trail.note("input accepted, console IP \(trimmedHost)")
         stream.pair(host: trimmedHost, accountID: id, pin: pin) { [weak self] result in
             guard let self else { return }
+            Trail.note("result reached the screen")
             self.pairing = false
             self.stream.finishPairing()
             if let result {
-                if !ConsoleStore.save(result) {
+                if ConsoleStore.save(result) {
+                    Trail.note("pairing keys saved")
+                } else {
                     self.log("تعذر حفظ مفاتيح الربط")
+                    Trail.note("could not save pairing keys")
                 }
                 self.console = result
                 self.pairingPin = ""
@@ -156,6 +164,8 @@ final class AppModel: ObservableObject {
 
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
+        Trail.begin("connect")
+        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc)")
         frames.clear()
         link = .connecting
         message = "جارٍ الاتصال…"

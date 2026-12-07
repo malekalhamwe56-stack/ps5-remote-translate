@@ -11,7 +11,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if result != 0 {
             AppModel.shared.log("تعذر تهيئة المكتبة: \(result)")
         }
+        Trail.resume()
         return true
+    }
+
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        Trail.note("memory warning")
     }
 }
 
@@ -30,7 +35,16 @@ final class MainSceneDelegate: UIResponder, UIWindowSceneDelegate {
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        Trail.note("app active")
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        Trail.note("app inactive")
+    }
+
     func sceneDidEnterBackground(_ scene: UIScene) {
+        Trail.note("app in background")
         // iOS suspends the app and forbids GPU work here, so end the session cleanly.
         AppModel.shared.disconnect()
     }

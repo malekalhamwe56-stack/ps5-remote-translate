@@ -8,8 +8,10 @@
 #include <chiaki/regist.h>
 #include <chiaki/session.h>
 
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct BPSession {
 	ChiakiSession session;
@@ -26,8 +28,48 @@ struct BPRegist {
 	BPLogFn log_fn;
 };
 
+static volatile sig_atomic_t trail_fd = -1;
+
+void bp_set_trail_fd(int fd)
+{
+	trail_fd = fd;
+}
+
+// Only write(): this also runs inside a signal handler.
+static void trail_write(const char *text, size_t size)
+{
+	int fd = trail_fd;
+	if(fd >= 0)
+	{
+		ssize_t written = write(fd, text, size);
+		(void)written;
+	}
+}
+
+// Writing to a socket the other side closed raises SIGPIPE, which by default
+// ends an iOS app without a crash report. The write then fails with EPIPE instead.
+static void on_sigpipe(int signum)
+{
+	(void)signum;
+	static const char line[] = "SIGPIPE (ignored)\n";
+	trail_write(line, sizeof(line) - 1);
+}
+
+static void on_exit_called(void)
+{
+	static const char line[] = "exit() was called inside the app\n";
+	trail_write(line, sizeof(line) - 1);
+}
+
 int bp_init(void)
 {
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_sigpipe;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGPIPE, &action, NULL);
+	atexit(on_exit_called);
 	return (int)chiaki_lib_init();
 }
 

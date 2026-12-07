@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 import MetalKit
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
@@ -10,6 +11,7 @@ struct ContentView: View {
         NavigationStack {
             Form {
                 statusSection
+                diagnosticsSection
                 if model.link != .idle && model.displayText == nil {
                     Section {
                         PhonePreview(model: model)
@@ -42,6 +44,24 @@ struct ContentView: View {
         }
     }
 
+    private var diagnosticsSection: some View {
+        Section {
+            Button("انسخ سجل التشخيص") {
+                let text = Trail.contents()
+                UIPasteboard.general.string = text
+                model.message = text.isEmpty ? "السجل فارغ." : "نُسخ السجل. الصقه في المحادثة."
+            }
+            Button("امسح سجل التشخيص", role: .destructive) {
+                Trail.clear()
+                model.message = "مُسح السجل."
+            }
+        } header: {
+            Text("التشخيص")
+        } footer: {
+            Text("خطوات آخر محاولة ربط أو تسجيل دخول أو اتصال، ومنها عنوان IP المحلي. يبقى على الهاتف حتى تنسخه. لا يحوي كلمة المرور ولا رمز الربط ولا Account ID.")
+        }
+    }
+
     private var hostField: some View {
         TextField("عنوان IP لجهاز PS5", text: $model.host)
             .keyboardType(.numbersAndPunctuation)
@@ -55,7 +75,10 @@ struct ContentView: View {
             TextField("PSN Account ID (Base64)", text: $model.accountID)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-            Button("جلب Account ID بتسجيل الدخول إلى PlayStation") { signingIn = true }
+            Button("جلب Account ID بتسجيل الدخول إلى PlayStation") {
+                Trail.begin("PlayStation sign-in")
+                signingIn = true
+            }
                 .sheet(isPresented: $signingIn) {
                     PSNSignInSheet { accountID in
                         model.accountID = accountID
@@ -77,6 +100,7 @@ struct ContentView: View {
         Section(model.console?.nickname ?? "PS5") {
             hostField
             Button("أيقظ الجهاز") { model.wake() }
+                .onAppear { Trail.note("paired console screen shown") }
             if model.link == .idle {
                 Button("اتصل") { model.connect() }
             } else {

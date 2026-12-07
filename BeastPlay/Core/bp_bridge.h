@@ -50,7 +50,10 @@ typedef struct {
 typedef void (*BPRegistFn)(void *user, bool success, const BPRegisteredHost *host);
 
 /// Call once before anything else. Returns 0 on success.
+/// Also keeps SIGPIPE from closing the app.
 int bp_init(void);
+/// An open file that gets a line for events that leave no iOS crash report. -1 turns it off.
+void bp_set_trail_fd(int fd);
 const char *bp_error_string(int code);
 bool bp_quit_is_error(int reason);
 

@@ -5,6 +5,7 @@
 #include "bp_ring.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -219,6 +220,22 @@ static void test_wake_packet(void)
 	CHECK(bp_wake("127.0.0.1", bad) != 0, "non-hex key rejected");
 }
 
+static void test_closed_peer_does_not_kill(void)
+{
+	int note[2], dead[2];
+	CHECK(pipe(note) == 0 && pipe(dead) == 0, "test pipes");
+	close(dead[0]);
+	bp_set_trail_fd(note[1]);
+	ssize_t n = write(dead[1], "x", 1); // ends the process without the handler
+	CHECK(n < 0 && errno == EPIPE, "write to a closed peer fails instead of ending the app");
+	char buf[64] = { 0 };
+	CHECK(read(note[0], buf, sizeof(buf) - 1) > 0 && strstr(buf, "SIGPIPE"), "SIGPIPE is noted in the trail");
+	bp_set_trail_fd(-1);
+	close(dead[1]);
+	close(note[0]);
+	close(note[1]);
+}
+
 int main(void)
 {
 	CHECK(bp_init() == 0, "library init");
@@ -228,6 +245,7 @@ int main(void)
 	test_wake_packet();
 	test_session_without_console();
 	test_regist_without_console();
+	test_closed_peer_does_not_kill();
 	printf("%s (%d failures)\n", failures ? "FAILED" : "ALL PASSED", failures);
 	return failures ? 1 : 0;
 }
