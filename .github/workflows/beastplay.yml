@@ -98,14 +98,17 @@ jobs:
           if-no-files-found: ignore
 
       # Runs only once the five repository secrets exist (see README).
+      # Both pools upload: Intel is the fallback for when there is no Apple-silicon Mac.
+      # The xcode-27 build gets the higher build number.
       - name: Sign and send to TestFlight
-        if: matrix.runner == 'xcode-27' && env.HAS_SIGNING == 'true'
+        if: env.HAS_SIGNING == 'true'
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ISSUER: ${{ secrets.ASC_ISSUER_ID }}
           TEAM: ${{ secrets.APPLE_TEAM_ID }}
           BUNDLE: ${{ secrets.BUNDLE_ID }}
+          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}.${{ matrix.runner == 'xcode-27' && 2 || 1 }}
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/keys"
@@ -121,14 +124,29 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8"
             -authenticationKeyID "$KEY_ID"
             -authenticationKeyIssuerID "$ISSUER")
-          xcodebuild archive -project BeastPlay.xcodeproj -scheme BeastPlay -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/BeastPlay.xcarchive" "${auth[@]}" \
-            DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" 2>&1 | tail -60
+          extra=()
+          if [ "$(xcodebuild -version | awk 'NR==1 {print int($2)}')" -lt 27 ]; then
+            extra=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BP_SDK_BEFORE_27')
+          fi
+          archive() {
+            xcodebuild archive -project BeastPlay.xcodeproj -scheme BeastPlay -configuration Release \
+              -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/BeastPlay.xcarchive" \
+              DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "${extra[@]}" "$@" > "$RUNNER_TEMP/archive.log" 2>&1
+          }
+          fail() { scripts/ci-errors.sh "$1"; exit 1; }
+          if ! archive "${auth[@]}"; then
+            # A team with no registered device cannot sign the archive: sign at export only.
+            grep -q "has no devices" "$RUNNER_TEMP/archive.log" || fail "$RUNNER_TEMP/archive.log"
+            echo "::notice::No registered device, signing at export only"
+            archive CODE_SIGNING_ALLOWED=NO || fail "$RUNNER_TEMP/archive.log"
+          fi
           sed "s/TEAM_ID_PLACEHOLDER/$TEAM/" ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/BeastPlay.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            -exportPath "$RUNNER_TEMP/export" "${auth[@]}" 2>&1 | tail -60
+            -exportPath "$RUNNER_TEMP/export" "${auth[@]}" > "$RUNNER_TEMP/export.log" 2>&1 \
+            || fail "$RUNNER_TEMP/export.log"
+          echo "::notice::Uploaded build $BUILD_NUMBER to App Store Connect"
 
       - name: Remove key
         if: always()
