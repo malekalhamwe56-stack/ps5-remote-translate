@@ -192,12 +192,14 @@ struct ContentView: View {
                 UIPasteboard.general.string = BPCapabilityReport()
                     + "phone screen max Hz: \(UIScreen.main.maximumFramesPerSecond)\n"
                     + "external screen: \(model.displayText ?? "not connected")\n"
+                    + "phone HDR headroom: \(Double(UIScreen.main.potentialEDRHeadroom))\n"
+                    + "external HDR headroom: \(model.displayHeadroom.map { String($0) } ?? "not connected")\n"
                 model.message = "نُسخ التقرير. الصقه في المحادثة."
             }
         } header: {
             Text("الذكاء الاصطناعي")
         } footer: {
-            Text("يسأل النظام عمّا يدعمه جهازك من تكبير ذكي وتوليد إطارات، دون تشغيلها. وصّل النظارة قبل النسخ.")
+            Text("يسأل النظام عمّا يدعمه جهازك من تكبير ذكي وتوليد إطارات، وعمّا تعلنه الشاشات عن HDR، دون تشغيل شيء. وصّل النظارة قبل النسخ.")
         }
     }
 

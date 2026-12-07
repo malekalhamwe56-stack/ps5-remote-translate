@@ -86,6 +86,7 @@ final class ExternalSceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidDisconnect(_ scene: UIScene) {
         window = nil
         AppModel.shared.displayText = nil
+        AppModel.shared.displayHeadroom = nil
     }
 }
 
@@ -119,5 +120,6 @@ final class ExternalViewController: UIViewController {
         metalView.drawableSize = size
         metalView.preferredFramesPerSecond = screen.maximumFramesPerSecond
         AppModel.shared.displayText = "\(Int(size.width)) × \(Int(size.height))، حتى \(screen.maximumFramesPerSecond) Hz"
+        AppModel.shared.displayHeadroom = Double(screen.potentialEDRHeadroom)
     }
 }

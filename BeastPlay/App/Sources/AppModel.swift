@@ -119,6 +119,8 @@ final class AppModel: ObservableObject {
         didSet { Trail.note("message: \(message)") }
     }
     @Published var displayText: String?
+    /// How far above SDR white the external screen can go, as iOS reports it. 1 means SDR only.
+    @Published var displayHeadroom: Double?
     @Published var gamepadName: String?
     @Published var showOriginal = false
     @Published var correction = AppModel.loadCorrection() {
