@@ -212,6 +212,7 @@ struct ContentView: View {
                     Text("الحوارات (أسفل الوسط)").tag(SubtitleTranslator.Area.subtitles)
                     Text("النصف السفلي كله").tag(SubtitleTranslator.Area.lowerHalf)
                 }
+                Toggle("قراءة سريعة (جرّبها إذا طلع النص الإنجليزي غلط)", isOn: $translator.quickReading)
                 Button("امسح الترجمات المحفوظة مؤقتاً", role: .destructive) { translator.forgetMemory() }
             }
             Toggle("سطر تجريبي لضبط المكان", isOn: $translator.showSample)

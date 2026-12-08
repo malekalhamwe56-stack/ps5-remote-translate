@@ -36,6 +36,14 @@ final class SubtitleTranslator: ObservableObject {
             lock.lock(); region = area.rect; lock.unlock()
         }
     }
+    /// Apple's other reading model: quicker, usually less accurate. Offered because a developer
+    /// reported that the accurate one got worse on iOS 27.
+    @Published var quickReading = UserDefaults.standard.bool(forKey: "translationQuick") {
+        didSet {
+            UserDefaults.standard.set(quickReading, forKey: "translationQuick")
+            lock.lock(); quick = quickReading; lock.unlock()
+        }
+    }
     /// Both are fractions of the screen height.
     @Published var textSize = UserDefaults.standard.object(forKey: "translationSize") as? Double ?? 0.048 {
         didSet { UserDefaults.standard.set(textSize, forKey: "translationSize") }
@@ -50,11 +58,12 @@ final class SubtitleTranslator: ObservableObject {
     @Published private(set) var configuration: TranslationSession.Configuration?
 
     private let queue = DispatchQueue(label: "beastplay.reading", qos: .userInitiated)
-    private let lock = NSLock() // guards the four values the video thread reads
+    private let lock = NSLock() // guards the five values the video thread reads
     private var active = false
     private var busy = false
     private var lastScan: CFTimeInterval = 0
     private var region = CGRect.zero
+    private var quick = false
 
     // Main thread only from here on.
     private var requests: AsyncStream<Job>.Continuation?
@@ -69,6 +78,7 @@ final class SubtitleTranslator: ObservableObject {
 
     init() {
         region = area.rect
+        quick = quickReading
     }
 
     private func enabledChanged() {
@@ -112,14 +122,15 @@ final class SubtitleTranslator: ObservableObject {
         busy = true
         lastScan = now
         let area = region
+        let level: VNRequestTextRecognitionLevel = quick ? .fast : .accurate
         lock.unlock()
-        queue.async { [weak self] in self?.scan(buffer, area: area) }
+        queue.async { [weak self] in self?.scan(buffer, area: area, level: level) }
     }
 
-    private func scan(_ buffer: CVPixelBuffer, area: CGRect) {
+    private func scan(_ buffer: CVPixelBuffer, area: CGRect, level: VNRequestTextRecognitionLevel) {
         let started = CACurrentMediaTime()
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = level
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = true
         request.minimumTextHeight = 0.015
