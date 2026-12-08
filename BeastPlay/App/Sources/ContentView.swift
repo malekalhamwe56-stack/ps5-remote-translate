@@ -207,7 +207,17 @@ struct ContentView: View {
                 Text("تلقائي").tag(0)
                 Text("30 Mbps").tag(30000)
                 Text("50 Mbps").tag(50000)
+                Text("100 Mbps").tag(100000)
+                Text("200 Mbps (تجريبي)").tag(200000)
             }
+            if model.link == .streaming {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let value = model.receivedMbps
+                    LabeledContent("الواصل فعلياً", value: value > 0 ? String(format: "%.1f Mbps", value) : "ينتظر القياس")
+                }
+            }
+            Text("الرقم المختار طلب من التطبيق، والبلايستيشن هو من يقرر كم يرسل. إذا لم يزد «الواصل فعلياً» فلن يزيد الوضوح. الأرقام العالية قد تقطّع البث أو تمنع الاتصال.")
+                .font(.footnote)
             Toggle("HEVC (H.265)", isOn: $model.hevc)
             Toggle("HDR10 (تجريبي)", isOn: $model.hdr)
                 .disabled(!model.hevc)
@@ -311,6 +321,9 @@ struct ContentView: View {
 
     private var claritySection: some View {
         Section {
+            Toggle("قسّم للمقارنة: اليسار أصلي، اليمين محسّن", isOn: $model.splitCompare)
+            slider("الحدة", $model.color.sharpness, 0...2, 0.05)
+            slider("وضوح التفاصيل", $model.clarity, 0...1.5, 0.05)
             Toggle("معالجة 4K ثم تصغير للشاشة", isOn: $model.supersample)
             if model.supersample {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -321,7 +334,7 @@ struct ContentView: View {
         } header: {
             Text("الوضوح (تجريبي)")
         } footer: {
-            Text("مكبّر Apple (MetalFX) يكبّر الصورة ثم تُصغَّر إلى دقة شاشتك. على النظارة (1920×1080) غالباً لن ترى أي فرق، لأن الشاشة لا تعرض 4K. ليس ذكاءً اصطناعياً. يزيد الحرارة والبطارية، فأطفئه إن لم تلاحظ فرقاً. للوضوح: بث 1080p، معدل بت 50، ثم «الحدة».")
+            Text("«الحدة» و«وضوح التفاصيل» يغيّران مظهر صورة البث نفسها، ولا يضيفان دقة؛ القيم العالية تُظهر حبيبات وحوافاً زائدة. معالجة 4K: مكبّر Apple (MetalFX) يكبّر ثم تُصغَّر الصورة إلى دقة شاشتك، وغالباً لا ترى فرقاً. ليس ذكاءً اصطناعياً ويزيد الحرارة. تصغير الصورة في قسم الوهج الأزرق يقلل وضوحها.")
         }
     }
 
@@ -336,7 +349,6 @@ struct ContentView: View {
                 }
             }
             Toggle("اعرض الأصل للمقارنة", isOn: $model.showOriginal)
-            slider("الحدة", $model.color.sharpness, 0...1, 0.05)
             DisclosureGroup("تعديل دقيق") {
                 slider("السطوع (تعريض)", $model.color.exposure, -1...1, 0.05)
                 slider("التباين", $model.color.contrast, 0.5...1.5, 0.01)

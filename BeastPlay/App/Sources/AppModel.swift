@@ -165,6 +165,12 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(color), forKey: "color") }
     }
     @Published var showPattern = false
+    /// Local contrast, 0 off. Saved apart from `color` so saved colour settings still load.
+    @Published var clarity = UserDefaults.standard.float(forKey: "clarity") {
+        didSet { UserDefaults.standard.set(clarity, forKey: "clarity") }
+    }
+    /// Left half untouched, right half with the settings. Never saved.
+    @Published var splitCompare = false
     /// Against a blue glow around the glasses picture. Saved apart from `correction`,
     /// so values already tuned there are not lost. All are fractions.
     @Published var edgeBlue = UserDefaults.standard.object(forKey: "edgeBlue") as? Double ?? 0 {
@@ -274,7 +280,9 @@ final class AppModel: ObservableObject {
                              vibrance: c.vibrance, temperature: c.temperature, tint: c.tint,
                              shadows: c.shadows, highlights: c.highlights, gamma: c.gamma, black: c.black,
                              gainR: c.gainR, gainG: c.gainG, gainB: c.gainB, hue: c.hue,
-                             sharpness: c.sharpness, upscaling: upscaling && !showOriginal ? 1 : 0)
+                             sharpness: c.sharpness, upscaling: upscaling && !showOriginal ? 1 : 0,
+                             clarity: showOriginal ? 0 : clarity,
+                             split: splitCompare && !showOriginal ? 1 : 0)
     }
 
     func uniforms(applyCorrection: Bool) -> ChromaUniforms {
@@ -357,6 +365,8 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var receivedMbps: Double { stream.receivedMbps() }
+
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
         screenFeed.stop()
@@ -392,6 +402,10 @@ final class AppModel: ObservableObject {
     }
 
     private func noteMotion() {
+        let mbps = stream.receivedMbps()
+        if mbps > 0 {
+            Trail.note("video received \(String(format: "%.1f", mbps)) Mbps, asked \(bitrate) kbps")
+        }
         if translator.enabled {
             Trail.note("translation: \(translator.scans) reads, \(translator.translations) lines translated")
         }

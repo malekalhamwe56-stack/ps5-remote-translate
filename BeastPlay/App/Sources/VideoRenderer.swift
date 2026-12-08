@@ -151,7 +151,7 @@ struct EdgeUniforms {
     var sideWidth: Float
 }
 
-/// Must match `GradeUniforms` in VideoShader.metal (16 floats).
+/// Must match `GradeUniforms` in VideoShader.metal (18 floats).
 struct GradeUniforms {
     var exposure: Float
     var contrast: Float
@@ -169,6 +169,8 @@ struct GradeUniforms {
     var hue: Float
     var sharpness: Float
     var upscaling: Float
+    var clarity: Float
+    var split: Float
 }
 
 final class RenderCore {

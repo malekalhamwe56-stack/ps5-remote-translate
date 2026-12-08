@@ -7,7 +7,7 @@ struct VideoVertex {
     float2 uv;
 };
 
-// Must match GradeUniforms in VideoRenderer.swift (16 floats).
+// Must match GradeUniforms in VideoRenderer.swift (18 floats).
 // The values in brackets leave the picture unchanged.
 struct GradeUniforms {
     float exposure;    // stops [0]
@@ -24,8 +24,10 @@ struct GradeUniforms {
     float gainG;       // [1]
     float gainB;       // [1]
     float hue;         // degrees [0]
-    float sharpness;   // 0...1 [0]
+    float sharpness;   // 0...2 [0]
     float upscaling;   // 1 when drawn larger than the source
+    float clarity;     // local contrast, 0...1.5 [0]
+    float split;       // 1 leaves the left half untouched, to compare [0]
 };
 
 // One triangle covering the viewport; uv (0,0) is the top-left of the picture.
@@ -106,6 +108,7 @@ static float3 grade(float3 c, constant GradeUniforms &g) {
 // Brightness of one output pixel, resized and sharpened on request.
 static float lumaAt(texture2d<float> luma, float2 uv, constant GradeUniforms &g) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
+    if (g.split > 0.5f && uv.x < 0.5f) return luma.sample(s, uv).r;
     float value = g.upscaling > 0.5f ? catmullRom9(luma, s, uv) : luma.sample(s, uv).r;
 
     if (g.sharpness > 0.0f) { // brightness only, so it adds no colour fringes
@@ -120,7 +123,30 @@ static float lumaAt(texture2d<float> luma, float2 uv, constant GradeUniforms &g)
         value = clamp(value + g.sharpness * (4.0f * value - n - so - w - e),
                       low - margin, high + margin);
     }
+
+    if (g.clarity > 0.0f) { // texture lifted away from its surroundings, 5 source pixels out
+        float2 r = 5.0f / float2(luma.get_width(), luma.get_height());
+        float2 k = r * 0.7071f;
+        float around = (luma.sample(s, uv + float2(r.x, 0.0f)).r + luma.sample(s, uv - float2(r.x, 0.0f)).r
+                      + luma.sample(s, uv + float2(0.0f, r.y)).r + luma.sample(s, uv - float2(0.0f, r.y)).r
+                      + luma.sample(s, uv + k).r + luma.sample(s, uv - k).r
+                      + luma.sample(s, uv + float2(k.x, -k.y)).r + luma.sample(s, uv + float2(-k.x, k.y)).r)
+                      * 0.125f;
+        float detail = value - around;
+        // Strong edges are left alone, or they would get glowing outlines.
+        value = saturate(value + g.clarity * detail * (1.0f - smoothstep(0.08f, 0.35f, abs(detail))));
+    }
     return value;
+}
+
+// The picture after the colour settings, or untouched in the left half of a comparison,
+// with a white line between the halves.
+static float3 finish(float3 rgb, float2 uv, float width, constant GradeUniforms &g) {
+    if (g.split > 0.5f) {
+        if (abs(uv.x - 0.5f) * width < 1.5f) return float3(1.0f);
+        if (uv.x < 0.5f) return rgb;
+    }
+    return grade(rgb, g);
 }
 
 static float lumaRange(float value) {
@@ -143,7 +169,7 @@ fragment float4 video_fragment(VideoVertex in [[stage_in]],
     float3 rgb = float3(y + 1.5748f * c.y,
                         y - 0.1873f * c.x - 0.4681f * c.y,
                         y + 1.8556f * c.x);
-    return float4(grade(saturate(rgb), g), 1.0f);
+    return float4(finish(saturate(rgb), in.uv, float(luma.get_width()), g), 1.0f);
 }
 
 // BT.2020 Y'CbCr to R'G'B', still PQ-encoded.
@@ -193,7 +219,7 @@ fragment float4 tonemap_fragment(VideoVertex in [[stage_in]],
     }
     float3 encoded = select(1.055f * pow(rgb, float3(1.0f / 2.4f)) - 0.055f,
                             rgb * 12.92f, rgb <= 0.0031308f);
-    return float4(grade(saturate(encoded), g), 1.0f);
+    return float4(finish(saturate(encoded), in.uv, float(luma.get_width()), g), 1.0f);
 }
 
 // Calibration pattern: 2 px white lines every 120 px, symmetric around the centre.

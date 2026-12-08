@@ -262,6 +262,12 @@ int bp_session_set_login_pin(BPSession *s, const char *pin)
 	return (int)chiaki_session_set_login_pin(&s->session, (const uint8_t *)pin, strlen(pin));
 }
 
+double bp_session_measured_mbps(BPSession *s)
+{
+	// Written by chiaki's thread; a stale value is fine, it is only shown.
+	return s ? s->session.stream_connection.measured_bitrate : 0.0;
+}
+
 int bp_session_rest_mode(BPSession *s)
 {
 	return s ? (int)chiaki_session_goto_bed(&s->session) : CHIAKI_ERR_UNINITIALIZED;

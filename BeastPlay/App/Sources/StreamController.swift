@@ -147,6 +147,13 @@ final class StreamController {
                                       pad.leftX, pad.leftY, pad.rightX, pad.rightY)
     }
 
+    /// Video Mbit/s actually arriving, 0 until the first measurement.
+    func receivedMbps() -> Double {
+        lock.lock(); defer { lock.unlock() }
+        guard let session else { return 0 }
+        return bp_session_measured_mbps(session)
+    }
+
     func sendLoginPin(_ pin: String) {
         lock.lock(); defer { lock.unlock() }
         guard let session else { return }

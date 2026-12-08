@@ -67,6 +67,8 @@ void bp_session_free(BPSession *session);
 int bp_session_set_controller(BPSession *session, uint32_t buttons, uint8_t l2, uint8_t r2,
 	int16_t left_x, int16_t left_y, int16_t right_x, int16_t right_y);
 int bp_session_set_login_pin(BPSession *session, const char *pin);
+/// Video bitrate actually arriving, in Mbit/s, as chiaki last measured it. 0 until known.
+double bp_session_measured_mbps(BPSession *session);
 int bp_session_rest_mode(BPSession *session);
 
 /// Registers with a PS5 using the 8-digit PIN from Settings > System > Remote Play.
