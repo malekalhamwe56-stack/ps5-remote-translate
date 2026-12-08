@@ -5,6 +5,11 @@ on:
     branches: [beastplay-mvp, main]
     paths: ['BeastPlay/**', '.github/workflows/beastplay.yml']
   workflow_dispatch:
+    inputs:
+      intel:
+        description: 'Also build on the Intel pool (spends more Mac minutes)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,12 +20,13 @@ concurrency:
 
 jobs:
   build:
-    # xcode-27 makes the TestFlight build. The Intel pool (older Xcode) only checks that
-    # everything compiles, for the times GitHub has no Apple-silicon Mac to give.
+    # xcode-27 makes the TestFlight build. Mac minutes are costly on a private repository,
+    # so the Intel pool (older Xcode) runs only when asked for by hand, for the times GitHub
+    # has no Apple-silicon Mac to give.
     strategy:
       fail-fast: false
       matrix:
-        runner: [xcode-27, macos-26-intel]
+        runner: ${{ fromJSON(inputs.intel && '["xcode-27","macos-26-intel"]' || '["xcode-27"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -98,7 +104,7 @@ jobs:
           if-no-files-found: ignore
 
       # Runs only once the five repository secrets exist (see README).
-      # Both pools upload: Intel is the fallback for when there is no Apple-silicon Mac.
+      # Either pool can upload: Intel is the fallback for when there is no Apple-silicon Mac.
       # The xcode-27 build gets the higher build number.
       - name: Sign and send to TestFlight
         if: env.HAS_SIGNING == 'true'
