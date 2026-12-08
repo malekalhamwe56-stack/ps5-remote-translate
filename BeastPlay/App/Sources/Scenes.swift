@@ -94,6 +94,7 @@ final class ExternalSceneDelegate: UIResponder, UIWindowSceneDelegate {
 final class ExternalViewController: UIViewController {
     private var metalView: MTKView?
     private var renderer: VideoRenderer?
+    private var subtitles: UIViewController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -107,10 +108,19 @@ final class ExternalViewController: UIViewController {
         view.addSubview(metalView)
         self.metalView = metalView
         self.renderer = renderer
+
+        // The translated line sits above the picture.
+        let overlay = UIHostingController(rootView: SubtitleOverlay(translator: AppModel.shared.translator))
+        overlay.view.backgroundColor = .clear
+        addChild(overlay)
+        view.addSubview(overlay.view)
+        overlay.didMove(toParent: self)
+        subtitles = overlay
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        subtitles?.view.frame = view.bounds
         guard let metalView, let screen = view.window?.windowScene?.screen else { return }
         metalView.frame = view.bounds
         let scale = screen.nativeScale

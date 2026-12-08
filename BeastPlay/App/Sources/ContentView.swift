@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 import MetalKit
 import SwiftUI
+import Translation
 import UIKit
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var translator: SubtitleTranslator
     @State private var signingIn = false
     @State private var fullScreen = false
+
+    init(model: AppModel) {
+        self.model = model
+        translator = model.translator
+    }
 
     var body: some View {
         NavigationStack {
@@ -18,6 +25,7 @@ struct ContentView: View {
                         if !fullScreen { // one picture at a time
                             PhonePreview(model: model)
                                 .aspectRatio(16 / 9, contentMode: .fit)
+                                .overlay { SubtitleOverlay(translator: translator) }
                                 .environment(\.layoutDirection, .leftToRight)
                         }
                         Button("ملء الشاشة على الآيفون") { fullScreen = true }
@@ -33,6 +41,7 @@ struct ContentView: View {
                     consoleSection
                     qualitySection
                 }
+                translationSection
                 motionSection
                 claritySection
                 colorSection
@@ -48,6 +57,10 @@ struct ContentView: View {
                 if text != nil { fullScreen = false }
             }
         }
+        // Apple's translation session lives only as long as a view that asked for it.
+        .translationTask(translator.configuration) { session in
+            await translator.serve(session)
+        }
         .environment(\.layoutDirection, .rightToLeft)
     }
 
@@ -56,6 +69,7 @@ struct ContentView: View {
             Color.black.ignoresSafeArea()
             PhonePreview(model: model)
                 .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { SubtitleOverlay(translator: translator) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
             Button {
@@ -178,6 +192,43 @@ struct ContentView: View {
                 Text("فعّل HDR في إعدادات PS5. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
                     .font(.footnote)
             }
+        }
+    }
+
+    private var translationSection: some View {
+        Section {
+            Toggle("ترجمة نص اللعبة للعربي", isOn: $translator.enabled)
+            if translator.enabled {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(translator.statusText).font(.footnote)
+                }
+                if !translator.english.isEmpty {
+                    Text(translator.english)
+                        .font(.footnote)
+                        .environment(\.layoutDirection, .leftToRight)
+                    Text(translator.arabic)
+                }
+                Picker("منطقة القراءة", selection: $translator.area) {
+                    Text("الحوارات (أسفل الوسط)").tag(SubtitleTranslator.Area.subtitles)
+                    Text("النصف السفلي كله").tag(SubtitleTranslator.Area.lowerHalf)
+                }
+                Button("امسح الترجمات المحفوظة مؤقتاً", role: .destructive) { translator.forgetMemory() }
+            }
+            Toggle("سطر تجريبي لضبط المكان", isOn: $translator.showSample)
+            fraction("حجم الخط", $translator.textSize, 0.025...0.09)
+            fraction("الارتفاع عن أسفل الشاشة", $translator.lift, 0...0.8)
+        } header: {
+            Text("الترجمة (تجريبي)")
+        } footer: {
+            Text("شغّل الترجمة النصية (Subtitles) بالإنجليزي من إعدادات اللعبة. الآيفون يقرأ النص من الصورة ويترجمه على الجهاز، دون إرسال شيء لأي خدمة. أول مرة قد يطلب تنزيل اللغتين. ترجمة آلية قد تخطئ، خصوصاً بالعامية والأسماء، وتظهر بعد السطر الإنجليزي بقليل. تزيد الحرارة وقد تؤثر على توليد الإطارات. الترجمات تبقى بالذاكرة حتى تغلق التطبيق.")
+        }
+    }
+
+    private func fraction(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading) {
+            LabeledContent(title, value: String(format: "%.1f%%", value.wrappedValue * 100))
+            Slider(value: value, in: range)
+                .environment(\.layoutDirection, .leftToRight)
         }
     }
 

@@ -160,6 +160,7 @@ final class AppModel: ObservableObject {
 
     let frames = FrameStore()
     let interpolator = BPInterpolator()
+    let translator = SubtitleTranslator()
     private let stream = StreamController()
     private var gamepad: GamepadManager?
 
@@ -285,7 +286,11 @@ final class AppModel: ObservableObject {
         link = .connecting
         message = "جارٍ الاتصال…"
         let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc, hdr: hdr && hevc, bitrate: bitrate)
-        stream.start(request, onFrame: { [interpolator] in interpolator.submit($0) }) { [weak self] error in
+        translator.reset()
+        stream.start(request, onFrame: { [interpolator, translator] picture in
+            interpolator.submit(picture)
+            translator.submit(picture)
+        }) { [weak self] error in
             self?.link = .idle
             self?.message = "تعذر بدء الاتصال: \(error)"
         }
@@ -299,10 +304,14 @@ final class AppModel: ObservableObject {
         needsLoginPin = false
         interpolator.reset()
         frames.clear()
+        translator.reset()
         message = "انقطع الاتصال."
     }
 
     private func noteMotion() {
+        if translator.enabled {
+            Trail.note("translation: \(translator.scans) reads, \(translator.translations) lines translated")
+        }
         guard generatedFrames > 0 else { return }
         Trail.note("frame generation: \(interpolator.statusText()); screen draws \(frames.drawsPerSecond)/s, different pictures \(frames.shownPerSecond)/s, dropped \(frames.droppedCount)")
     }
@@ -328,6 +337,7 @@ final class AppModel: ObservableObject {
             link = .idle
             interpolator.reset()
             frames.clear()
+            translator.reset()
             message = isError ? "انتهى الاتصال بخطأ: \(text)" : "انتهى الاتصال."
         }
     }
