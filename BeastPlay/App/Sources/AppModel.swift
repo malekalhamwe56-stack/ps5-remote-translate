@@ -59,13 +59,32 @@ struct CorrectionSettings: Codable, Equatable {
     var blueRadial: Float = 0
 }
 
-/// Extra vertical correction near the top and bottom edges, in pixels. Kept apart from
-/// `CorrectionSettings` so that values saved by earlier builds still load.
-struct VerticalCorrection: Codable, Equatable {
-    var redTop: Float = 0
-    var redBottom: Float = 0
-    var blueTop: Float = 0
-    var blueBottom: Float = 0
+/// Extra correction at one side of the picture, in pixels.
+struct SideShift: Codable, Equatable {
+    var redX: Float = 0
+    var redY: Float = 0
+    var blueX: Float = 0
+    var blueY: Float = 0
+
+    var red: SIMD2<Float> { SIMD2(redX, redY) }
+    var blue: SIMD2<Float> { SIMD2(blueX, blueY) }
+}
+
+/// One `SideShift` per side. Kept apart from `CorrectionSettings` so that values saved by
+/// earlier builds still load.
+struct SideCorrection: Codable, Equatable {
+    var top = SideShift()
+    var bottom = SideShift()
+    var left = SideShift()
+    var right = SideShift()
+}
+
+/// What one earlier build saved: vertical amounts for the top and bottom only.
+private struct VerticalCorrection: Codable {
+    var redTop: Float
+    var redBottom: Float
+    var blueTop: Float
+    var blueBottom: Float
 }
 
 /// Picture adjustments. The defaults leave the picture unchanged.
@@ -139,8 +158,8 @@ final class AppModel: ObservableObject {
     @Published var correction = AppModel.loadCorrection() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(correction), forKey: "correction") }
     }
-    @Published var vertical = AppModel.loadVertical() {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(vertical), forKey: "correctionVertical") }
+    @Published var sides = AppModel.loadSides() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(sides), forKey: "correctionSides") }
     }
     @Published var color = AppModel.loadColor() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(color), forKey: "color") }
@@ -206,10 +225,20 @@ final class AppModel: ObservableObject {
         return value
     }
 
-    private static func loadVertical() -> VerticalCorrection {
-        guard let data = UserDefaults.standard.data(forKey: "correctionVertical"),
-              let value = try? JSONDecoder().decode(VerticalCorrection.self, from: data)
-        else { return VerticalCorrection() }
+    private static func loadSides() -> SideCorrection {
+        let saved = UserDefaults.standard
+        if let data = saved.data(forKey: "correctionSides"),
+           let value = try? JSONDecoder().decode(SideCorrection.self, from: data) {
+            return value
+        }
+        var value = SideCorrection()
+        if let data = saved.data(forKey: "correctionVertical"),
+           let old = try? JSONDecoder().decode(VerticalCorrection.self, from: data) {
+            value.top.redY = old.redTop
+            value.top.blueY = old.blueTop
+            value.bottom.redY = old.redBottom
+            value.bottom.blueY = old.blueBottom
+        }
         return value
     }
 
@@ -236,8 +265,10 @@ final class AppModel: ObservableObject {
                        blueRadial: correction.blueRadial,
                        filterMode: 2, // sharp (Catmull-Rom)
                        compareMode: applyCorrection && !showOriginal ? 0 : 1,
-                       redTop: vertical.redTop, redBottom: vertical.redBottom,
-                       blueTop: vertical.blueTop, blueBottom: vertical.blueBottom)
+                       redTop: sides.top.red, redBottom: sides.bottom.red,
+                       redLeft: sides.left.red, redRight: sides.right.red,
+                       blueTop: sides.top.blue, blueBottom: sides.bottom.blue,
+                       blueLeft: sides.left.blue, blueRight: sides.right.blue)
     }
 
     func log(_ line: String) {

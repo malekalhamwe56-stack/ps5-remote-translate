@@ -9,6 +9,8 @@ struct ContentView: View {
     @ObservedObject var translator: SubtitleTranslator
     @State private var signingIn = false
     @State private var fullScreen = false
+    @State private var side = 0 // which side the correction sliders act on
+    @FocusState private var editingNames: Bool
 
     init(model: AppModel) {
         self.model = model
@@ -213,7 +215,20 @@ struct ContentView: View {
                     Text("الحوارات (أسفل الوسط)").tag(SubtitleTranslator.Area.subtitles)
                     Text("النصف السفلي كله").tag(SubtitleTranslator.Area.lowerHalf)
                 }
-                Toggle("قراءة سريعة (جرّبها إذا طلع النص الإنجليزي غلط)", isOn: $translator.quickReading)
+                Toggle("قراءة سريعة (أسرع، وقد تكون أقل دقة)", isOn: $translator.quickReading)
+                DisclosureGroup("أسماء وكلمات أضيفها") {
+                    Text("سطر لكل اسم، مثل: Mendez = مينديز")
+                        .font(.footnote)
+                    TextEditor(text: $translator.ownNames)
+                        .frame(minHeight: 100)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .focused($editingNames)
+                    if editingNames {
+                        Button("تم (أغلق لوحة المفاتيح)") { editingNames = false }
+                    }
+                }
                 Button("امسح الترجمات المحفوظة مؤقتاً", role: .destructive) { translator.forgetMemory() }
             }
             Toggle("سطر تجريبي لضبط المكان", isOn: $translator.showSample)
@@ -222,7 +237,7 @@ struct ContentView: View {
         } header: {
             Text("الترجمة (تجريبي)")
         } footer: {
-            Text("شغّل الترجمة النصية (Subtitles) بالإنجليزي من إعدادات اللعبة. الآيفون يقرأ النص من الصورة ويترجمه على الجهاز، دون إرسال شيء لأي خدمة. أول مرة قد يطلب تنزيل اللغتين. ترجمة آلية قد تخطئ، خصوصاً بالعامية والأسماء، وتظهر بعد السطر الإنجليزي بقليل. تزيد الحرارة وقد تؤثر على توليد الإطارات. الترجمات تبقى بالذاكرة حتى تغلق التطبيق.")
+            Text("شغّل الترجمة النصية (Subtitles) بالإنجليزي من إعدادات اللعبة. الآيفون يقرأ النص من الصورة ويترجمه على الجهاز، دون إرسال شيء لأي خدمة. أول مرة قد يطلب تنزيل اللغتين. ترجمة آلية قد تخطئ، خصوصاً بالعامية والأسماء، وتظهر بعد السطر الإنجليزي بقليل. تزيد الحرارة وقد تؤثر على توليد الإطارات. الترجمات تبقى بالذاكرة حتى تغلق التطبيق. أسماء شخصيات GTA VI الأساسية مضافة مسبقاً، ويمكنك إضافة غيرها.")
         }
     }
 
@@ -321,21 +336,45 @@ struct ContentView: View {
             slider("أزرق عمودي", $model.correction.blueY, -4...4, 0.1)
             slider("أحمر شعاعي", $model.correction.redRadial, -4...4, 0.1)
             slider("أزرق شعاعي", $model.correction.blueRadial, -4...4, 0.1)
-            Text("عمودي حسب المكان: للخطوط الأفقية قرب أعلى الصورة وأسفلها")
+            Text("ضبط منفصل لكل جهة. اختر الجهة:")
                 .font(.footnote)
-            slider("أحمر عمودي، أعلى الصورة", $model.vertical.redTop, -6...6, 0.1)
-            slider("أزرق عمودي، أعلى الصورة", $model.vertical.blueTop, -6...6, 0.1)
-            slider("أحمر عمودي، أسفل الصورة", $model.vertical.redBottom, -6...6, 0.1)
-            slider("أزرق عمودي، أسفل الصورة", $model.vertical.blueBottom, -6...6, 0.1)
-            Button("صفّر القيم") {
+            Picker("الجهة", selection: $side) {
+                Text("فوق").tag(0)
+                Text("تحت").tag(1)
+                Text("يمين").tag(3)
+                Text("يسار").tag(2)
+            }
+            .pickerStyle(.segmented)
+            sideSlider("أحمر أفقي (هذه الجهة)", \.redX)
+            sideSlider("أحمر عمودي (هذه الجهة)", \.redY)
+            sideSlider("أزرق أفقي (هذه الجهة)", \.blueX)
+            sideSlider("أزرق عمودي (هذه الجهة)", \.blueY)
+            Button("صفّر هذه الجهة") { model.sides[keyPath: sidePath] = SideShift() }
+            Button("صفّر كل القيم", role: .destructive) {
                 model.correction = CorrectionSettings()
-                model.vertical = VerticalCorrection()
+                model.sides = SideCorrection()
             }
         } header: {
             Text("تصحيح الانحراف اللوني على النظارة (بالبكسل)")
         } footer: {
-            Text("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي. إذا بقي لون فوق أو تحت الخطوط الأفقية، اضبط «أعلى الصورة» ثم «أسفل الصورة»، كلاً على حدة.")
+            Text("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي. إذا بقي لون عند جهة معينة، اخترها واضبط قيمها وحدها: لا تغيّر الجهة المقابلة ولا وسط الصورة.")
         }
+    }
+
+    private var sidePath: WritableKeyPath<SideCorrection, SideShift> {
+        switch side {
+        case 0: return \.top
+        case 1: return \.bottom
+        case 2: return \.left
+        default: return \.right
+        }
+    }
+
+    private func sideSlider(_ title: String, _ field: WritableKeyPath<SideShift, Float>) -> some View {
+        let path = sidePath.appending(path: field)
+        let value = Binding<Float>(get: { model.sides[keyPath: path] },
+                                   set: { model.sides[keyPath: path] = $0 })
+        return slider(title, value, -6...6, 0.1)
     }
 
     private var glowSection: some View {

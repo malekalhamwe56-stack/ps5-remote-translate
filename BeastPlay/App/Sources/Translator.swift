@@ -24,6 +24,7 @@ final class SubtitleTranslator: ObservableObject {
     private struct Job: Sendable {
         let key: String
         let text: String
+        let names: [GameName]
     }
 
     /// Never saved: every launch starts with it off.
@@ -51,6 +52,14 @@ final class SubtitleTranslator: ObservableObject {
     @Published var lift = UserDefaults.standard.object(forKey: "translationLift") as? Double ?? 0.24 {
         didSet { UserDefaults.standard.set(lift, forKey: "translationLift") }
     }
+    /// The user's own names and words, one "English = عربي" per line.
+    @Published var ownNames = UserDefaults.standard.string(forKey: "translationNames") ?? "" {
+        didSet {
+            UserDefaults.standard.set(ownNames, forKey: "translationNames")
+            namesChanged()
+            forgetMemory()
+        }
+    }
     /// Shows a fixed line so size and place can be set without a game.
     @Published var showSample = false
     @Published private(set) var arabic = ""
@@ -58,12 +67,13 @@ final class SubtitleTranslator: ObservableObject {
     @Published private(set) var configuration: TranslationSession.Configuration?
 
     private let queue = DispatchQueue(label: "beastplay.reading", qos: .userInitiated)
-    private let lock = NSLock() // guards the five values the video thread reads
+    private let lock = NSLock() // guards the six values the video thread reads
     private var active = false
     private var busy = false
     private var lastScan: CFTimeInterval = 0
     private var region = CGRect.zero
     private var quick = false
+    private var vocabulary: [String] = [] // helps the reader spell the names
 
     // Main thread only from here on.
     private var requests: AsyncStream<Job>.Continuation?
@@ -75,10 +85,20 @@ final class SubtitleTranslator: ObservableObject {
     private(set) var translations = 0
     private var readMilliseconds = 0.0
     private var translateMilliseconds = 0.0
+    private var names: [GameName] = []
+    private var namesKept = 0
+    private var namesLost = 0
 
     init() {
         region = area.rect
         quick = quickReading
+        namesChanged()
+    }
+
+    private func namesChanged() {
+        names = GameName.list(adding: ownNames)
+        let words = names.flatMap { $0.english.split(separator: " ").map(String.init) }
+        lock.lock(); vocabulary = Array(Set(words)); lock.unlock()
     }
 
     private func enabledChanged() {
@@ -88,6 +108,8 @@ final class SubtitleTranslator: ObservableObject {
         if enabled {
             scans = 0
             translations = 0
+            namesKept = 0
+            namesLost = 0
             configuration = TranslationSession.Configuration(
                 source: Locale.Language(identifier: "en"), target: Locale.Language(identifier: "ar"))
         } else {
@@ -111,11 +133,12 @@ final class SubtitleTranslator: ObservableObject {
         reset()
     }
 
-    /// Called from the video thread with every decoded frame; reads at most five a second.
+    /// Called from the video thread with every decoded frame; reads at most ten a second,
+    /// and never starts a reading before the last one has finished.
     func submit(_ buffer: CVPixelBuffer) {
         lock.lock()
         let now = CACurrentMediaTime()
-        guard active, !busy, now - lastScan >= 0.2 else {
+        guard active, !busy, now - lastScan >= 0.1 else {
             lock.unlock()
             return
         }
@@ -123,16 +146,19 @@ final class SubtitleTranslator: ObservableObject {
         lastScan = now
         let area = region
         let level: VNRequestTextRecognitionLevel = quick ? .fast : .accurate
+        let words = vocabulary
         lock.unlock()
-        queue.async { [weak self] in self?.scan(buffer, area: area, level: level) }
+        queue.async { [weak self] in self?.scan(buffer, area: area, level: level, words: words) }
     }
 
-    private func scan(_ buffer: CVPixelBuffer, area: CGRect, level: VNRequestTextRecognitionLevel) {
+    private func scan(_ buffer: CVPixelBuffer, area: CGRect, level: VNRequestTextRecognitionLevel,
+                      words: [String]) {
         let started = CACurrentMediaTime()
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = level
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = true
+        request.customWords = words
         request.minimumTextHeight = 0.015
         request.regionOfInterest = area
         var text = ""
@@ -140,8 +166,7 @@ final class SubtitleTranslator: ObservableObject {
         do {
             try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
             let observations: [VNRecognizedTextObservation] = request.results ?? []
-            let lines = observations
-                .sorted { $0.boundingBox.midY > $1.boundingBox.midY } // top line first
+            let lines = Self.inReadingOrder(observations)
                 .compactMap { $0.topCandidates(1).first }
                 .filter { $0.confidence >= 0.35 && $0.string.filter(\.isLetter).count >= 2 }
                 .map { $0.string }
@@ -155,6 +180,21 @@ final class SubtitleTranslator: ObservableObject {
         }
     }
 
+    /// Top row first, and left to right inside a row: the reader can return one printed line
+    /// in two pieces, and their order matters to the translation.
+    private static func inReadingOrder(_ found: [VNRecognizedTextObservation]) -> [VNRecognizedTextObservation] {
+        var rows: [[VNRecognizedTextObservation]] = []
+        for piece in found.sorted(by: { $0.boundingBox.midY > $1.boundingBox.midY }) {
+            if let first = rows.last?.first,
+               first.boundingBox.midY - piece.boundingBox.midY < first.boundingBox.height * 0.5 {
+                rows[rows.count - 1].append(piece)
+            } else {
+                rows.append([piece])
+            }
+        }
+        return rows.flatMap { row in row.sorted { $0.boundingBox.minX < $1.boundingBox.minX } }
+    }
+
     private func read(_ text: String, milliseconds: Double, failure: String) {
         lock.lock(); busy = false; lock.unlock()
         guard enabled else { return }
@@ -165,7 +205,7 @@ final class SubtitleTranslator: ObservableObject {
         let key = String(text.lowercased().filter { $0.isLetter || $0.isNumber }.prefix(300))
         if key.count < 3 {
             misses += 1
-            if misses >= 3 { reset() } // the line left the screen
+            if misses >= 5 { reset() } // the line left the screen
             return
         }
         misses = 0
@@ -175,7 +215,7 @@ final class SubtitleTranslator: ObservableObject {
         if let known = memory[key] {
             arabic = known
         } else {
-            requests?.yield(Job(key: key, text: english))
+            requests?.yield(Job(key: key, text: english, names: names))
         }
     }
 
@@ -222,9 +262,24 @@ final class SubtitleTranslator: ObservableObject {
         for await job in jobs {
             let started = CACurrentMediaTime()
             do {
-                let result = try await session.translate(job.text).targetText
+                // Names are put in Arabic letters before translating. If the model drops one of
+                // them or leaves English letters behind, its ordinary translation is used.
+                let (prepared, expected) = GameName.write(job.names, into: job.text)
+                var result = ""
+                var kept = false
+                if !expected.isEmpty,
+                   let attempt = try? await session.translate(prepared).targetText,
+                   expected.allSatisfy({ attempt.contains($0) }),
+                   attempt.range(of: "[A-Za-z]", options: .regularExpression) == nil {
+                    result = attempt
+                    kept = true
+                } else {
+                    result = try await session.translate(job.text).targetText
+                }
                 let milliseconds = (CACurrentMediaTime() - started) * 1000
-                await MainActor.run { self.translated(job.key, result, milliseconds) }
+                let outcome: Bool? = expected.isEmpty ? nil : kept
+                let line = result
+                await MainActor.run { self.translated(job.key, line, milliseconds, namesKept: outcome) }
             } catch {
                 let text = "تعذرت الترجمة: \(error.localizedDescription)"
                 await MainActor.run {
@@ -235,8 +290,11 @@ final class SubtitleTranslator: ObservableObject {
         }
     }
 
-    private func translated(_ key: String, _ result: String, _ milliseconds: Double) {
+    private func translated(_ key: String, _ result: String, _ milliseconds: Double, namesKept outcome: Bool?) {
         translations += 1
+        if let outcome {
+            if outcome { namesKept += 1 } else { namesLost += 1 }
+        }
         translateMilliseconds = translateMilliseconds == 0
             ? milliseconds : translateMilliseconds * 0.9 + milliseconds * 0.1
         if memory.count >= 500 { memory.removeAll() }
@@ -252,8 +310,58 @@ final class SubtitleTranslator: ObservableObject {
         if !problem.isEmpty { return problem }
         if requests == nil { return "تجهّز اللغتين… قد يطلب الآيفون تنزيلهما" }
         if scans == 0 { return "تنتظر الفيديو" }
-        return String(format: "تعمل. قراءة النص %.0f ms، الترجمة %.0f ms. قرأت %d مرة، ترجمت %d سطر",
-                      readMilliseconds, translateMilliseconds, scans, translations)
+        return String(format: "تعمل. قراءة النص %.0f ms، الترجمة %.0f ms. قرأت %d مرة، ترجمت %d سطر. أسطر فيها أسماء: حُفظت %d، لم تُحفظ %d",
+                      readMilliseconds, translateMilliseconds, scans, translations, namesKept, namesLost)
+    }
+}
+
+/// A name or word with the Arabic spelling it should get.
+struct GameName: Sendable {
+    let english: String
+    let arabic: String
+
+    /// GTA VI names published before its release; the Arabic spellings are ours.
+    private static let builtIn: [(String, String)] = [
+        ("Jason Duval", "جيسون دوفال"), ("Lucia Caminos", "لوسيا كامينوس"),
+        ("Cal Hampton", "كال هامبتون"), ("Boobie Ike", "بوبي آيك"),
+        ("Dre'Quan Priest", "دريكوان بريست"), ("Raul Bautista", "راؤول باوتيستا"),
+        ("Brian Heder", "براين هيدر"), ("Lori Heder", "لوري هيدر"),
+        ("Real Dimez", "ريل دايمز"), ("Bae-Luxe", "باي لوكس"), ("Vice City", "فايس سيتي"),
+        ("Jason", "جيسون"), ("Lucia", "لوسيا"), ("Cal", "كال"), ("Boobie", "بوبي"),
+        ("Dre'Quan", "دريكوان"), ("Raul", "راؤول"), ("Brian", "براين"), ("Roxy", "روكسي"),
+        ("Leonida", "ليونيدا"), ("Duval", "دوفال"), ("Caminos", "كامينوس"),
+    ]
+
+    /// The built-in names plus the user's lines, which win. Longest first, so that a full
+    /// name is replaced before its parts.
+    static func list(adding text: String) -> [GameName] {
+        var found: [String: String] = [:]
+        for (english, arabic) in builtIn { found[english] = arabic }
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            if parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty { found[parts[0]] = parts[1] }
+        }
+        return found.map { GameName(english: $0.key, arabic: $0.value) }
+            .sorted { $0.english.count > $1.english.count }
+    }
+
+    /// The line with known names written in Arabic, and the spellings that were put in.
+    static func write(_ names: [GameName], into text: String) -> (String, [String]) {
+        var line = text.replacingOccurrences(of: "\u{2019}", with: "'")
+        var used: [String] = []
+        for name in names {
+            // Whole words only, and capitals count: "Cal" must not change "call".
+            let pattern = "(?<![A-Za-z])" + NSRegularExpression.escapedPattern(for: name.english) + "(?![A-Za-z])"
+            if line.range(of: pattern, options: .regularExpression) != nil {
+                line = line.replacingOccurrences(
+                    of: pattern, with: NSRegularExpression.escapedTemplate(for: name.arabic),
+                    options: .regularExpression)
+                used.append(name.arabic)
+            }
+        }
+        return (line, used)
     }
 }
 
