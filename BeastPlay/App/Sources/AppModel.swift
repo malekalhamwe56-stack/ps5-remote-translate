@@ -134,6 +134,17 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(color), forKey: "color") }
     }
     @Published var showPattern = false
+    /// Against a blue glow around the glasses picture. Saved apart from `correction`,
+    /// so values already tuned there are not lost. All are fractions.
+    @Published var edgeBlue = UserDefaults.standard.object(forKey: "edgeBlue") as? Double ?? 0 {
+        didSet { UserDefaults.standard.set(edgeBlue, forKey: "edgeBlue") }
+    }
+    @Published var edgeWidth = UserDefaults.standard.object(forKey: "edgeWidth") as? Double ?? 0.08 {
+        didSet { UserDefaults.standard.set(edgeWidth, forKey: "edgeWidth") }
+    }
+    @Published var pictureShrink = UserDefaults.standard.object(forKey: "pictureShrink") as? Double ?? 0 {
+        didSet { UserDefaults.standard.set(pictureShrink, forKey: "pictureShrink") }
+    }
     /// Experimental and never saved: every launch starts with it off.
     @Published var generatedFrames = 0 {
         didSet {

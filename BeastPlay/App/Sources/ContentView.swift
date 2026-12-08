@@ -46,6 +46,7 @@ struct ContentView: View {
                 claritySection
                 colorSection
                 correctionSection
+                glowSection
                 capabilitySection
                 logSection
                 aboutSection
@@ -325,6 +326,22 @@ struct ContentView: View {
             Text("تصحيح الانحراف اللوني على النظارة (بالبكسل)")
         } footer: {
             Text("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي.")
+        }
+    }
+
+    private var glowSection: some View {
+        Section {
+            fraction("تخفيف الأزرق عند الأطراف", $model.edgeBlue, 0...1)
+            fraction("عرض الشريط المخفَّف", $model.edgeWidth, 0.02...0.2)
+            fraction("تصغير الصورة (إطار أسود حولها)", $model.pictureShrink, 0...0.15)
+            Button("ألغِ الاثنين") {
+                model.edgeBlue = 0
+                model.pictureShrink = 0
+            }
+        } header: {
+            Text("الوهج الأزرق (تجريبي، على النظارة)")
+        } footer: {
+            Text("التخفيف يقلل الأزرق قرب حواف الصورة، وقد يميل لونها هناك إلى الأصفر. التصغير يبعدها عن أطراف العدسة، وتخسر قليلاً من الحجم والحدة. إذا كان الوهج من العدسات نفسها فقد يخف ولا يزول. «اعرض الأصل للمقارنة» يلغي الاثنين مؤقتاً.")
         }
     }
 

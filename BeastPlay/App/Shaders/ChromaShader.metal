@@ -114,8 +114,26 @@ static float4 chromaPixel(texture2d<float> src, float2 position, constant Chroma
     return float4(red, original[1], blue, 1.0f);
 }
 
+// Optional, against a blue glow: less blue in a soft band along the picture's border.
+// Must match EdgeUniforms in VideoRenderer.swift (32 bytes).
+struct EdgeUniforms {
+    float4 picture;   // left, top, right, bottom of the video, in pixels
+    float strength;   // 0 off, 1 removes all blue at the very border
+    float width;      // width of the band, in pixels
+    float2 unused;
+};
+
 fragment float4 chroma_fragment(VertexOut in [[stage_in]],
                                 texture2d<float> src [[texture(0)]],
-                                constant ChromaUniforms &u [[buffer(0)]]) {
-    return chromaPixel(src, in.position.xy, u);
+                                constant ChromaUniforms &u [[buffer(0)]],
+                                constant EdgeUniforms &edge [[buffer(1)]]) {
+    float4 colour = chromaPixel(src, in.position.xy, u);
+    if (edge.strength > 0.0f) {
+        float2 p = in.position.xy;
+        float inside = min(min(p.x - edge.picture.x, edge.picture.z - p.x),
+                           min(p.y - edge.picture.y, edge.picture.w - p.y));
+        float fade = 1.0f - smoothstep(0.0f, max(edge.width, 1.0f), inside);
+        colour.b *= 1.0f - edge.strength * fade; // linear light, the source view decodes sRGB
+    }
+    return colour;
 }

@@ -134,6 +134,14 @@ struct ChromaUniforms {
     var compareMode: UInt32
 }
 
+/// Must match `EdgeUniforms` in ChromaShader.metal (32 bytes).
+struct EdgeUniforms {
+    var picture: SIMD4<Float>
+    var strength: Float
+    var width: Float
+    var unused = SIMD2<Float>(0, 0)
+}
+
 /// Must match `GradeUniforms` in VideoShader.metal (16 floats).
 struct GradeUniforms {
     var exposure: Float
@@ -407,6 +415,10 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         videoPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
         videoPass.colorAttachments[0].storeAction = .store
 
+        // The two glow options act on the glasses only, and "show original" switches them off.
+        let edgeOptions = applyCorrection && !model.showOriginal
+        var picture = SIMD4<Float>(0, 0, Float(width), Float(height))
+
         guard let video = commands.makeRenderCommandEncoder(descriptor: videoPass) else { return }
         if pattern {
             var size = SIMD2<Float>(Float(width), Float(height))
@@ -417,11 +429,15 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             // Fit the picture without stretching; 1080p on a 1920x1200 panel stays 1:1.
             let sourceWidth = Double(CVPixelBufferGetWidth(frame))
             let sourceHeight = Double(CVPixelBufferGetHeight(frame))
-            let scale = min(Double(width) / sourceWidth, Double(height) / sourceHeight)
+            let shrink = edgeOptions ? model.pictureShrink : 0
+            let scale = min(Double(width) / sourceWidth, Double(height) / sourceHeight) * (1 - shrink)
             let fittedWidth = (sourceWidth * scale).rounded()
             let fittedHeight = (sourceHeight * scale).rounded()
-            video.setViewport(MTLViewport(originX: ((Double(width) - fittedWidth) / 2).rounded(.down),
-                                          originY: ((Double(height) - fittedHeight) / 2).rounded(.down),
+            let originX = ((Double(width) - fittedWidth) / 2).rounded(.down)
+            let originY = ((Double(height) - fittedHeight) / 2).rounded(.down)
+            picture = SIMD4<Float>(Float(originX), Float(originY),
+                                   Float(originX + fittedWidth), Float(originY + fittedHeight))
+            video.setViewport(MTLViewport(originX: originX, originY: originY,
                                           width: fittedWidth, height: fittedHeight, znear: 0, zfar: 1))
             if let enlarged {
                 video.setRenderPipelineState(core.resamplePipeline)
@@ -441,6 +457,10 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         output.setRenderPipelineState(hdrOutput ? core.hdrChromaPipeline : core.chromaPipeline)
         output.setFragmentTexture(corrected, index: 0)
         output.setFragmentBytes(&uniforms, length: MemoryLayout<ChromaUniforms>.stride, index: 0)
+        var edge = EdgeUniforms(picture: picture,
+                                strength: edgeOptions ? Float(model.edgeBlue) : 0,
+                                width: Float(model.edgeWidth) * (picture.z - picture.x))
+        output.setFragmentBytes(&edge, length: MemoryLayout<EdgeUniforms>.stride, index: 1)
         output.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         output.endEncoding()
 
