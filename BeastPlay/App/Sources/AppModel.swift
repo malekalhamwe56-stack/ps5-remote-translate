@@ -203,6 +203,7 @@ final class AppModel: ObservableObject {
     let frames = FrameStore()
     let interpolator = BPInterpolator()
     let translator = SubtitleTranslator()
+    let screenFeed = ScreenFeed()
     private let stream = StreamController()
     private var gamepad: GamepadManager?
 
@@ -210,6 +211,7 @@ final class AppModel: ObservableObject {
         interpolator.output = { [frames] pictures, rate, slots in
             frames.add(pictures.map { $0 as! CVPixelBuffer }, rate: rate, slots: slots)
         }
+        screenFeed.output = { [frames] picture in frames.add([picture], rate: 0, slots: 1) }
         StreamController.onEvent = { [weak self] event in self?.handle(event) }
         let gamepad = GamepadManager(
             onState: { [weak self] state in self?.stream.send(state) },
@@ -340,6 +342,7 @@ final class AppModel: ObservableObject {
 
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
+        screenFeed.stop()
         Trail.begin("connect")
         Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), HDR \(hdr && hevc), bitrate \(bitrate) kbps, generated frames \(generatedFrames)")
         interpolator.reset()

@@ -8,6 +8,7 @@ struct ContentView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var translator: SubtitleTranslator
     @State private var signingIn = false
+    @State private var browsing = false
     @State private var fullScreen = false
     @State private var side = 0 // which side the correction sliders act on
     @FocusState private var editingNames: Bool
@@ -22,6 +23,7 @@ struct ContentView: View {
             Form {
                 statusSection
                 diagnosticsSection
+                browserSection
                 if model.link != .idle && model.displayText == nil {
                     Section {
                         if !fullScreen { // one picture at a time
@@ -65,6 +67,20 @@ struct ContentView: View {
             await translator.serve(session)
         }
         .environment(\.layoutDirection, .rightToLeft)
+    }
+
+    private var browserSection: some View {
+        Section {
+            Button("افتح المتصفح على النظارة") { browsing = true }
+                .fullScreenCover(isPresented: $browsing) {
+                    GlassesBrowser(model: model, feed: model.screenFeed)
+                }
+            Text("آخر حالة: \(model.screenFeed.status)").font(.footnote)
+        } header: {
+            Text("متصفح مع تصحيح الانحراف (تجريبي)")
+        } footer: {
+            Text("اقلب التلفون بالعرض، ثم اضغط زر النظارة الأخضر ووافق على تسجيل الشاشة. التطبيق يلتقط شاشته هو فقط، ويمرر المتصفح على نفس تصحيح الانحراف، دون حفظ أو إرسال أي صورة. الصوت قد يسبق الصورة قليلاً. المحتوى المحمي قد يظهر أسود. فتح المتصفح يقطع بث PS5.")
+        }
     }
 
     private var fullScreenPicture: some View {

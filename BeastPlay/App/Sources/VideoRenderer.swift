@@ -343,9 +343,11 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 
     private func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat) -> CVMetalTexture? {
         var texture: CVMetalTexture?
+        let planar = CVPixelBufferIsPlanar(buffer)
         CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault, core.textureCache, buffer, nil, format,
-            CVPixelBufferGetWidthOfPlane(buffer, plane), CVPixelBufferGetHeightOfPlane(buffer, plane),
+            planar ? CVPixelBufferGetWidthOfPlane(buffer, plane) : CVPixelBufferGetWidth(buffer),
+            planar ? CVPixelBufferGetHeightOfPlane(buffer, plane) : CVPixelBufferGetHeight(buffer),
             plane, &texture)
         return texture
     }
@@ -366,7 +368,11 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         let pq = tenBit && transfer == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
         let headroom = view.window?.windowScene?.screen.potentialEDRHeadroom ?? 1
         let hdrOutput = pq && headroom > 1.5 && !model.showOriginal
-        if frame != nil {
+        // The in-app browser's pictures are already RGB; the stream's are brightness and colour.
+        let rgb = frame.map { CVPixelBufferGetPixelFormatType($0) == kCVPixelFormatType_32BGRA } ?? false
+        if rgb {
+            model.pictureText = "صورة المتصفح"
+        } else if frame != nil {
             let source = pq ? "10-bit HDR10 (PQ)" : tenBit ? "10-bit دون PQ" : "8-bit SDR"
             let shown = hdrOutput ? "معروض HDR" : pq ? "محوّل إلى SDR" : "معروض SDR"
             model.pictureText = "الوارد \(source)، \(shown)، هامش الشاشة \(String(format: "%.1f", Double(headroom)))"
@@ -380,8 +386,9 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
               let commands = core.queue.makeCommandBuffer()
         else { return }
 
-        let luma = frame.flatMap { planeTexture($0, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm) }
-        let chroma = frame.flatMap { planeTexture($0, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm) }
+        let whole = rgb ? frame.flatMap { planeTexture($0, plane: 0, format: .bgra8Unorm) } : nil
+        let luma = rgb ? nil : frame.flatMap { planeTexture($0, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm) }
+        let chroma = rgb ? nil : frame.flatMap { planeTexture($0, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm) }
 
         func convert(_ encoder: any MTLRenderCommandEncoder, upscaling: Bool) {
             guard let luma, let chroma else { return }
@@ -433,7 +440,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             video.setRenderPipelineState(core.patternPipeline)
             video.setFragmentBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
             video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        } else if let frame, let luma, let chroma {
+        } else if let frame, whole != nil || (luma != nil && chroma != nil) {
             // Fit the picture without stretching; 1080p on a 1920x1200 panel stays 1:1.
             let sourceWidth = Double(CVPixelBufferGetWidth(frame))
             let sourceHeight = Double(CVPixelBufferGetHeight(frame))
@@ -447,7 +454,11 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
                                    Float(originX + fittedWidth), Float(originY + fittedHeight))
             video.setViewport(MTLViewport(originX: originX, originY: originY,
                                           width: fittedWidth, height: fittedHeight, znear: 0, zfar: 1))
-            if let enlarged {
+            if let whole {
+                video.setRenderPipelineState(core.resamplePipeline)
+                video.setFragmentTexture(CVMetalTextureGetTexture(whole), index: 0)
+                video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            } else if let enlarged {
                 video.setRenderPipelineState(core.resamplePipeline)
                 video.setFragmentTexture(enlarged, index: 0)
                 video.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -455,7 +466,11 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
                 convert(video, upscaling: fittedWidth > sourceWidth + 0.5)
             }
             // Keep the pixel buffer and its textures alive until the GPU is done.
-            let retained = GPURetainer([frame, luma, chroma])
+            var held: [AnyObject] = [frame]
+            for texture in [whole, luma, chroma] {
+                if let texture { held.append(texture) }
+            }
+            let retained = GPURetainer(held)
             commands.addCompletedHandler { @Sendable _ in _ = retained }
         }
         video.endEncoding()

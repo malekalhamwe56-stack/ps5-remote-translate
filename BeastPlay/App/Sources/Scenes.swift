@@ -46,6 +46,7 @@ final class MainSceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         Trail.note("app in background")
         // iOS suspends the app and forbids GPU work here, so end the session cleanly.
+        AppModel.shared.screenFeed.stop()
         AppModel.shared.disconnect()
     }
 }
