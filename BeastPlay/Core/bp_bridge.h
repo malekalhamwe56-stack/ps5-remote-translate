@@ -50,6 +50,14 @@ typedef struct {
 
 typedef void (*BPRegistFn)(void *user, bool success, const BPRegisteredHost *host);
 
+typedef struct {
+	double mbps;         // average encoded picture size at the stream's frame rate, in Mbit/s
+	double packet_loss;  // share of video packets lost in the last interval, 0...1
+	int32_t frames_lost; // pictures lost since the stream began
+	int32_t width;       // size of the pictures the console is sending now, 0 until known
+	int32_t height;
+} BPStats;
+
 /// Call once before anything else. Returns 0 on success.
 /// Also keeps SIGPIPE from closing the app.
 int bp_init(void);
@@ -67,8 +75,8 @@ void bp_session_free(BPSession *session);
 int bp_session_set_controller(BPSession *session, uint32_t buttons, uint8_t l2, uint8_t r2,
 	int16_t left_x, int16_t left_y, int16_t right_x, int16_t right_y);
 int bp_session_set_login_pin(BPSession *session, const char *pin);
-/// Video bitrate actually arriving, in Mbit/s, as chiaki last measured it. 0 until known.
-double bp_session_measured_mbps(BPSession *session);
+/// How the video is arriving. All zero until known or without a session.
+void bp_session_stats(BPSession *session, BPStats *out);
 int bp_session_rest_mode(BPSession *session);
 
 /// Registers with a PS5 using the 8-digit PIN from Settings > System > Remote Play.

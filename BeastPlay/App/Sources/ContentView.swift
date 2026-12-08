@@ -207,16 +207,14 @@ struct ContentView: View {
             }
             Picker("معدل البت", selection: $model.bitrate) {
                 Text("تلقائي").tag(0)
-                Text("30 Mbps").tag(30000)
+                Text("15 Mbps").tag(15000)
+                Text("30 Mbps (مستحسن)").tag(30000)
                 Text("50 Mbps").tag(50000)
-                Text("100 Mbps").tag(100000)
+                Text("100 Mbps (تجريبي)").tag(100000)
                 Text("200 Mbps (تجريبي)").tag(200000)
             }
             if model.link == .streaming {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    let value = model.receivedMbps
-                    LabeledContent("الواصل فعلياً", value: value > 0 ? String(format: "%.1f Mbps", value) : "ينتظر القياس")
-                }
+                streamStats
             }
             Text("الرقم المختار طلب من التطبيق، والبلايستيشن هو من يقرر كم يرسل. إذا لم يزد «الواصل فعلياً» فلن يزيد الوضوح. الأرقام العالية قد تقطّع البث أو تمنع الاتصال.")
                 .font(.footnote)
@@ -227,6 +225,16 @@ struct ContentView: View {
                 Text("هذا الخيار يطلب HDR من البلايستيشن؛ إن لم تستطع تفعيله هناك فأطفئه واستخدم «حوّل إلى HDR» بالأسفل. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K و8K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
                     .font(.footnote)
             }
+        }
+    }
+
+    private var streamStats: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let now = model.stats
+            LabeledContent("الواصل فعلياً", value: now.mbps > 0 ? String(format: "%.1f Mbps", now.mbps) : "ينتظر القياس")
+            LabeledContent("دقة الصورة الواصلة", value: now.width > 0 ? "\(now.width)×\(now.height)" : "ينتظر")
+            LabeledContent("ضياع الشبكة", value: String(format: "%.1f%%", now.loss * 100))
+            LabeledContent("صور ضاعت", value: "\(now.framesLost)")
         }
     }
 

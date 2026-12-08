@@ -137,13 +137,19 @@ final class AppModel: ObservableObject {
     @Published var pairingPin = ""
     @Published var loginPin = ""
     @Published private(set) var console = ConsoleStore.load()
-    @Published var height = 1080
-    @Published var fps = 60
+    @Published var height = UserDefaults.standard.object(forKey: "height") as? Int ?? 1080 {
+        didSet { UserDefaults.standard.set(height, forKey: "height") }
+    }
+    @Published var fps = UserDefaults.standard.object(forKey: "fps") as? Int ?? 60 {
+        didSet { UserDefaults.standard.set(fps, forKey: "fps") }
+    }
     @Published var hevc = true
     /// Experimental, never saved, applied when connecting.
     @Published var hdr = false
-    /// 0 asks for the engine's default for the resolution.
-    @Published var bitrate = 0
+    /// kbps; 0 asks for the engine's default for the resolution.
+    @Published var bitrate = UserDefaults.standard.object(forKey: "bitrateKbps") as? Int ?? 30000 {
+        didSet { UserDefaults.standard.set(bitrate, forKey: "bitrateKbps") }
+    }
     @Published private(set) var link = LinkState.idle
     @Published private(set) var pairing = false
     @Published var needsLoginPin = false
@@ -383,7 +389,22 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var receivedMbps: Double { stream.receivedMbps() }
+    var stats: StreamStats { stream.stats() }
+    private var statsTimer: Timer?
+
+    /// A line in the diagnostic log every five seconds, to see how the video arrives.
+    private func followStats(_ on: Bool) {
+        statsTimer?.invalidate()
+        statsTimer = nil
+        guard on else { return }
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let now = self.stats
+            Trail.note(String(format: "stats: %.1f Mbps, packet loss %.1f%%, pictures lost %d, %dx%d, shown %d/s",
+                              now.mbps, now.loss * 100, now.framesLost, now.width, now.height,
+                              self.frames.shownPerSecond))
+        }
+    }
 
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
@@ -411,6 +432,7 @@ final class AppModel: ObservableObject {
     func disconnect() {
         guard link != .idle else { return }
         noteMotion()
+        followStats(false)
         stream.stop()
         link = .idle
         needsLoginPin = false
@@ -422,7 +444,7 @@ final class AppModel: ObservableObject {
     }
 
     private func noteMotion() {
-        let mbps = stream.receivedMbps()
+        let mbps = stream.stats().mbps
         if mbps > 0 {
             Trail.note("video received \(String(format: "%.1f", mbps)) Mbps, asked \(bitrate) kbps")
         }
@@ -446,6 +468,7 @@ final class AppModel: ObservableObject {
         guard link != .idle else { return }
         switch event {
         case .connected:
+            followStats(true)
             link = .streaming
             message = "متصل."
         case .loginPin(let wasWrong):
@@ -453,6 +476,7 @@ final class AppModel: ObservableObject {
             message = wasWrong ? "رمز الدخول خاطئ." : "الحساب يطلب رمز الدخول."
         case .quit(let isError, let text):
             noteMotion()
+            followStats(false)
             stream.stop()
             link = .idle
             upscaler.reset()

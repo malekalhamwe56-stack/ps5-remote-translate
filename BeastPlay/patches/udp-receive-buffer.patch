@@ -1,0 +1,21 @@
+diff --git a/lib/src/takion.c b/lib/src/takion.c
+index 9916009..5691344 100644
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -357,6 +357,16 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
+ 			ret = CHIAKI_ERR_NETWORK;
+ 			goto error_sock;
+ 		}
++		// BeastPlay: the size above holds less than one video frame at high bitrates, so ask
++		// for a larger socket buffer. The window advertised in the protocol is unchanged.
++		for(int larger = 4 * 1024 * 1024; larger > rcvbuf_val; larger /= 2)
++		{
++			if(setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&larger, sizeof(larger)) == 0)
++			{
++				CHIAKI_LOGI(takion->log, "Takion asked for a %d byte receive buffer", larger);
++				break;
++			}
++		}
+ 		if(info->ip_dontfrag)
+ 		{
+ #if defined(__APPLE__) && TARGET_OS_OSX

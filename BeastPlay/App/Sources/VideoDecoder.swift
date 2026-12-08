@@ -8,7 +8,7 @@ private final class DecodeResult: @unchecked Sendable {
     var decoded = false
 }
 
-/// Hardware H.264/HEVC decoding. Used from chiaki's video thread only.
+/// Hardware H.264/HEVC decoding. Used from one serial queue only.
 final class VideoDecoder {
     private let hevc: Bool
     private let tenBit: Bool

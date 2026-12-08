@@ -31,6 +31,7 @@ git -C "$SRC/chiaki-ng" checkout --quiet FETCH_HEAD
 git -C "$SRC/chiaki-ng" submodule update --quiet --init --depth 1 \
 	third-party/nanopb third-party/jerasure third-party/gf-complete third-party/curl
 git -C "$SRC/chiaki-ng" apply "$ROOT/patches/ios-deployment-target.patch"
+git -C "$SRC/chiaki-ng" apply "$ROOT/patches/udp-receive-buffer.patch"
 
 IOS=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos
 	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN

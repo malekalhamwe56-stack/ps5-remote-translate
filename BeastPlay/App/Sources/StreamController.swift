@@ -7,9 +7,36 @@ private final class StreamContext {
     let decoder: VideoDecoder
     let audio = AudioPlayer()
     var sawVideo = false // touched only by chiaki's video thread
+    /// Decoding runs here, so the thread that reads the network is never held up by it.
+    let decodeQueue = DispatchQueue(label: "beastplay.decode", qos: .userInteractive)
+    private let lock = NSLock() // guards the two values below
+    private var failed = false
+    private var waiting = 0
 
     init(hevc: Bool, hdr: Bool, onFrame: @escaping (CVPixelBuffer) -> Void) {
         decoder = VideoDecoder(hevc: hevc, tenBit: hdr, onFrame: onFrame)
+    }
+
+    /// Takes a copy of one encoded picture. False tells chiaki it was not used: the decoder
+    /// failed on an earlier one, or has fallen far behind.
+    func decodeLater(_ data: Data) -> Bool {
+        lock.lock()
+        let accepted = !failed && waiting < 8
+        failed = false
+        if accepted { waiting += 1 }
+        lock.unlock()
+        guard accepted else { return false }
+        decodeQueue.async { [self] in
+            let decoded = data.withUnsafeBytes { raw -> Bool in
+                guard let start = raw.bindMemory(to: UInt8.self).baseAddress else { return true }
+                return decoder.decode(start, count: raw.count)
+            }
+            lock.lock()
+            waiting -= 1
+            if !decoded { failed = true }
+            lock.unlock()
+        }
+        return true
     }
 }
 
@@ -29,6 +56,14 @@ struct StreamRequest {
     var hevc: Bool
     var hdr: Bool
     var bitrate: Int // kbps, 0 for the default
+}
+
+struct StreamStats {
+    var mbps = 0.0
+    var loss = 0.0 // 0...1
+    var framesLost = 0
+    var width = 0
+    var height = 0
 }
 
 enum StreamEvent {
@@ -72,7 +107,7 @@ final class StreamController {
                     context.sawVideo = true
                     Trail.note("first video data, \(size) bytes")
                 }
-                return context.decoder.decode(buffer, count: Int(size))
+                return context.decodeLater(Data(bytes: buffer, count: Int(size)))
             }
             params.audio_format = { user, channels, rate in
                 guard let user else { return }
@@ -135,6 +170,7 @@ final class StreamController {
             lock.unlock()
             guard let old else { return }
             bp_session_free(old) // joins the threads, so no callback can run afterwards
+            oldContext?.takeUnretainedValue().decodeQueue.sync {} // let queued pictures finish
             oldContext?.takeUnretainedValue().audio.stop()
             oldContext?.release()
         }
@@ -147,11 +183,14 @@ final class StreamController {
                                       pad.leftX, pad.leftY, pad.rightX, pad.rightY)
     }
 
-    /// Video Mbit/s actually arriving, 0 until the first measurement.
-    func receivedMbps() -> Double {
+    /// How the video is arriving; zeros until known.
+    func stats() -> StreamStats {
         lock.lock(); defer { lock.unlock() }
-        guard let session else { return 0 }
-        return bp_session_measured_mbps(session)
+        guard let session else { return StreamStats() }
+        var raw = BPStats()
+        bp_session_stats(session, &raw)
+        return StreamStats(mbps: raw.mbps, loss: raw.packet_loss, framesLost: Int(raw.frames_lost),
+                           width: Int(raw.width), height: Int(raw.height))
     }
 
     func sendLoginPin(_ pin: String) {

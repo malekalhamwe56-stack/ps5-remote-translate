@@ -7,7 +7,12 @@
 #include <chiaki/opusdecoder.h>
 #include <chiaki/regist.h>
 #include <chiaki/session.h>
+#include <chiaki/thread.h>
+#include <chiaki/videoreceiver.h>
 
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +23,11 @@ struct BPSession {
 	ChiakiOpusDecoder opus;
 	ChiakiLog log;
 	BPConnectParams params;
+	// Copied on the video thread, shown by the app.
+	int32_t frames_lost;
+	int32_t width;
+	int32_t height;
+	int32_t pictures_since_idr_request;
 };
 
 struct BPRegist {
@@ -61,8 +71,22 @@ static void on_exit_called(void)
 	trail_write(line, sizeof(line) - 1);
 }
 
+#ifdef __APPLE__
+// chiaki's threads start without a priority class, and iOS may then delay the one that
+// reads video from the network long enough to lose packets.
+static void thread_priority(ChiakiThreadName name, void *user)
+{
+	(void)user;
+	if(name == CHIAKI_THREAD_NAME_TAKION || name == CHIAKI_THREAD_NAME_FEEDBACK)
+		pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+}
+#endif
+
 int bp_init(void)
 {
+#ifdef __APPLE__
+	chiaki_thread_set_affinity_cb(thread_priority, NULL);
+#endif
 	struct sigaction action;
 	memset(&action, 0, sizeof(action));
 	action.sa_handler = on_sigpipe;
@@ -137,7 +161,28 @@ static bool session_video(uint8_t *buf, size_t size, int32_t frames_lost, bool r
 {
 	(void)recovered;
 	BPSession *s = user;
-	return s->params.video ? s->params.video(s->params.user, buf, size, frames_lost) : true;
+	// Read here, on the thread that owns the video receiver.
+	ChiakiVideoReceiver *receiver = s->session.stream_connection.video_receiver;
+	if(receiver)
+	{
+		s->frames_lost = receiver->frames_lost_total;
+		if(receiver->profile_cur >= 0 && (size_t)receiver->profile_cur < receiver->profiles_count)
+		{
+			s->width = (int32_t)receiver->profiles[receiver->profile_cur].width;
+			s->height = (int32_t)receiver->profiles[receiver->profile_cur].height;
+		}
+	}
+	bool used = s->params.video ? s->params.video(s->params.user, buf, size, frames_lost) : true;
+	if(s->pictures_since_idr_request < 60)
+		s->pictures_since_idr_request++;
+	else if(!used)
+	{
+		// The app decodes after this returns, so a failure shows up one picture late and
+		// the pictures after it may depend on the bad one: ask for a fresh start.
+		chiaki_session_request_idr(&s->session);
+		s->pictures_since_idr_request = 0;
+	}
+	return used;
 }
 
 static void session_audio_format(uint32_t channels, uint32_t rate, void *user)
@@ -262,10 +307,17 @@ int bp_session_set_login_pin(BPSession *s, const char *pin)
 	return (int)chiaki_session_set_login_pin(&s->session, (const uint8_t *)pin, strlen(pin));
 }
 
-double bp_session_measured_mbps(BPSession *s)
+void bp_session_stats(BPSession *s, BPStats *out)
 {
-	// Written by chiaki's thread; a stale value is fine, it is only shown.
-	return s ? s->session.stream_connection.measured_bitrate : 0.0;
+	memset(out, 0, sizeof(*out));
+	if(!s)
+		return;
+	// Written by chiaki's threads; stale values are fine, they are only shown.
+	out->mbps = s->session.stream_connection.measured_bitrate;
+	out->packet_loss = s->session.stream_connection.congestion_control.packet_loss;
+	out->frames_lost = s->frames_lost;
+	out->width = s->width;
+	out->height = s->height;
 }
 
 int bp_session_rest_mode(BPSession *s)

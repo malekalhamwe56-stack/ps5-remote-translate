@@ -39,7 +39,8 @@ enum Trail {
         let hidden = line.range(of: "session id", options: .caseInsensitive) != nil
         let text = "\(clock.string(from: Date())) \(hidden ? "(line hidden)" : line)\n"
         lock.lock(); defer { lock.unlock() }
-        guard descriptor >= 0, lines < 3000 else { return }
+        // Stream measurements keep their room even when warnings have filled the record.
+        guard descriptor >= 0, lines < (line.hasPrefix("stats:") ? 4000 : 3000) else { return }
         lines += 1
         text.withCString { _ = write(descriptor, $0, strlen($0)) }
     }
