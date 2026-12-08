@@ -132,9 +132,10 @@ static float4 chromaPixel(texture2d<float> src, float2 position, constant Chroma
 // Must match EdgeUniforms in VideoRenderer.swift (32 bytes).
 struct EdgeUniforms {
     float4 picture;   // left, top, right, bottom of the video, in pixels
-    float strength;   // 0 off, 1 removes all blue at the very border
-    float width;      // width of the band, in pixels
-    float2 unused;
+    float strength;     // top and bottom: 0 off, 1 removes all blue at the very border,
+    float width;        // more than 1 carries that further in; band width in pixels
+    float sideStrength; // the same two for the left and right borders
+    float sideWidth;
 };
 
 fragment float4 chroma_fragment(VertexOut in [[stage_in]],
@@ -142,12 +143,13 @@ fragment float4 chroma_fragment(VertexOut in [[stage_in]],
                                 constant ChromaUniforms &u [[buffer(0)]],
                                 constant EdgeUniforms &edge [[buffer(1)]]) {
     float4 colour = chromaPixel(src, in.position.xy, u);
-    if (edge.strength > 0.0f) {
+    if (max(edge.strength, edge.sideStrength) > 0.0f) {
         float2 p = in.position.xy;
-        float inside = min(min(p.x - edge.picture.x, edge.picture.z - p.x),
-                           min(p.y - edge.picture.y, edge.picture.w - p.y));
-        float fade = 1.0f - smoothstep(0.0f, max(edge.width, 1.0f), inside);
-        colour.b *= 1.0f - edge.strength * fade; // linear light, the source view decodes sRGB
+        float fromSides = min(p.x - edge.picture.x, edge.picture.z - p.x);
+        float fromEnds = min(p.y - edge.picture.y, edge.picture.w - p.y);
+        float sides = edge.sideStrength * (1.0f - smoothstep(0.0f, max(edge.sideWidth, 1.0f), fromSides));
+        float ends = edge.strength * (1.0f - smoothstep(0.0f, max(edge.width, 1.0f), fromEnds));
+        colour.b *= 1.0f - saturate(max(sides, ends)); // linear light, the source view decodes sRGB
     }
     return colour;
 }

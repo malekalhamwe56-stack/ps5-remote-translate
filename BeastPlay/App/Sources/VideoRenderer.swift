@@ -147,7 +147,8 @@ struct EdgeUniforms {
     var picture: SIMD4<Float>
     var strength: Float
     var width: Float
-    var unused = SIMD2<Float>(0, 0)
+    var sideStrength: Float
+    var sideWidth: Float
 }
 
 /// Must match `GradeUniforms` in VideoShader.metal (16 floats).
@@ -482,7 +483,9 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         output.setFragmentBytes(&uniforms, length: MemoryLayout<ChromaUniforms>.stride, index: 0)
         var edge = EdgeUniforms(picture: picture,
                                 strength: edgeOptions ? Float(model.edgeBlue) : 0,
-                                width: Float(model.edgeWidth) * (picture.z - picture.x))
+                                width: Float(model.edgeWidth) * (picture.z - picture.x),
+                                sideStrength: edgeOptions ? Float(model.edgeBlueSides) : 0,
+                                sideWidth: Float(model.edgeWidthSides) * (picture.z - picture.x))
         output.setFragmentBytes(&edge, length: MemoryLayout<EdgeUniforms>.stride, index: 1)
         output.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         output.endEncoding()

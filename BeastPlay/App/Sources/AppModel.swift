@@ -173,6 +173,16 @@ final class AppModel: ObservableObject {
     @Published var edgeWidth = UserDefaults.standard.object(forKey: "edgeWidth") as? Double ?? 0.08 {
         didSet { UserDefaults.standard.set(edgeWidth, forKey: "edgeWidth") }
     }
+    /// `edgeBlue` and `edgeWidth` act along the top and bottom, these two along the left and
+    /// right. They start as copies of the first two.
+    @Published var edgeBlueSides = UserDefaults.standard.object(forKey: "edgeBlueSides") as? Double
+        ?? UserDefaults.standard.object(forKey: "edgeBlue") as? Double ?? 0 {
+        didSet { UserDefaults.standard.set(edgeBlueSides, forKey: "edgeBlueSides") }
+    }
+    @Published var edgeWidthSides = UserDefaults.standard.object(forKey: "edgeWidthSides") as? Double
+        ?? UserDefaults.standard.object(forKey: "edgeWidth") as? Double ?? 0.08 {
+        didSet { UserDefaults.standard.set(edgeWidthSides, forKey: "edgeWidthSides") }
+    }
     @Published var pictureShrink = UserDefaults.standard.object(forKey: "pictureShrink") as? Double ?? 0 {
         didSet { UserDefaults.standard.set(pictureShrink, forKey: "pictureShrink") }
     }
@@ -212,6 +222,13 @@ final class AppModel: ObservableObject {
             frames.add(pictures.map { $0 as! CVPixelBuffer }, rate: rate, slots: slots)
         }
         screenFeed.output = { [frames] picture in frames.add([picture], rate: 0, slots: 1) }
+        // Save the copies now, so a later change of top and bottom does not move the sides.
+        if UserDefaults.standard.object(forKey: "edgeBlueSides") == nil {
+            UserDefaults.standard.set(edgeBlueSides, forKey: "edgeBlueSides")
+        }
+        if UserDefaults.standard.object(forKey: "edgeWidthSides") == nil {
+            UserDefaults.standard.set(edgeWidthSides, forKey: "edgeWidthSides")
+        }
         StreamController.onEvent = { [weak self] event in self?.handle(event) }
         let gamepad = GamepadManager(
             onState: { [weak self] state in self?.stream.send(state) },
