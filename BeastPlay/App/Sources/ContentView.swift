@@ -321,11 +321,20 @@ struct ContentView: View {
             slider("أزرق عمودي", $model.correction.blueY, -4...4, 0.1)
             slider("أحمر شعاعي", $model.correction.redRadial, -4...4, 0.1)
             slider("أزرق شعاعي", $model.correction.blueRadial, -4...4, 0.1)
-            Button("صفّر القيم") { model.correction = CorrectionSettings() }
+            Text("عمودي حسب المكان: للخطوط الأفقية قرب أعلى الصورة وأسفلها")
+                .font(.footnote)
+            slider("أحمر عمودي، أعلى الصورة", $model.vertical.redTop, -6...6, 0.1)
+            slider("أزرق عمودي، أعلى الصورة", $model.vertical.blueTop, -6...6, 0.1)
+            slider("أحمر عمودي، أسفل الصورة", $model.vertical.redBottom, -6...6, 0.1)
+            slider("أزرق عمودي، أسفل الصورة", $model.vertical.blueBottom, -6...6, 0.1)
+            Button("صفّر القيم") {
+                model.correction = CorrectionSettings()
+                model.vertical = VerticalCorrection()
+            }
         } header: {
             Text("تصحيح الانحراف اللوني على النظارة (بالبكسل)")
         } footer: {
-            Text("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي.")
+            Text("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي. إذا بقي لون فوق أو تحت الخطوط الأفقية، اضبط «أعلى الصورة» ثم «أسفل الصورة»، كلاً على حدة.")
         }
     }
 

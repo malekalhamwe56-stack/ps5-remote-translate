@@ -59,6 +59,15 @@ struct CorrectionSettings: Codable, Equatable {
     var blueRadial: Float = 0
 }
 
+/// Extra vertical correction near the top and bottom edges, in pixels. Kept apart from
+/// `CorrectionSettings` so that values saved by earlier builds still load.
+struct VerticalCorrection: Codable, Equatable {
+    var redTop: Float = 0
+    var redBottom: Float = 0
+    var blueTop: Float = 0
+    var blueBottom: Float = 0
+}
+
 /// Picture adjustments. The defaults leave the picture unchanged.
 struct ColorSettings: Codable, Equatable {
     var exposure: Float = 0
@@ -130,6 +139,9 @@ final class AppModel: ObservableObject {
     @Published var correction = AppModel.loadCorrection() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(correction), forKey: "correction") }
     }
+    @Published var vertical = AppModel.loadVertical() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(vertical), forKey: "correctionVertical") }
+    }
     @Published var color = AppModel.loadColor() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(color), forKey: "color") }
     }
@@ -194,6 +206,13 @@ final class AppModel: ObservableObject {
         return value
     }
 
+    private static func loadVertical() -> VerticalCorrection {
+        guard let data = UserDefaults.standard.data(forKey: "correctionVertical"),
+              let value = try? JSONDecoder().decode(VerticalCorrection.self, from: data)
+        else { return VerticalCorrection() }
+        return value
+    }
+
     private static func loadColor() -> ColorSettings {
         guard let data = UserDefaults.standard.data(forKey: "color"),
               let value = try? JSONDecoder().decode(ColorSettings.self, from: data)
@@ -216,7 +235,9 @@ final class AppModel: ObservableObject {
                        redRadial: correction.redRadial,
                        blueRadial: correction.blueRadial,
                        filterMode: 2, // sharp (Catmull-Rom)
-                       compareMode: applyCorrection && !showOriginal ? 0 : 1)
+                       compareMode: applyCorrection && !showOriginal ? 0 : 1,
+                       redTop: vertical.redTop, redBottom: vertical.redBottom,
+                       blueTop: vertical.blueTop, blueBottom: vertical.blueBottom)
     }
 
     func log(_ line: String) {

@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Must match ChromaUniforms in CorrectionTypes.swift (32 bytes).
+// Must match ChromaUniforms in VideoRenderer.swift (48 bytes).
 struct ChromaUniforms {
     float2 redOffset;     // pixels, +x right, +y down
     float2 blueOffset;    // pixels, +x right, +y down
@@ -9,6 +9,10 @@ struct ChromaUniforms {
     float blueRadial;     // outward pixels at the left/right edge
     uint filterMode;      // 0 nearest, 1 bilinear, 2 Catmull-Rom
     uint compareMode;     // 0 corrected, 1 original, 2 split
+    float redTop;         // extra downward pixels at the top edge, fading to 0 at the middle
+    float redBottom;      // the same for the bottom edge
+    float blueTop;
+    float blueBottom;
 };
 
 struct VertexOut {
@@ -108,6 +112,12 @@ static float4 chromaPixel(texture2d<float> src, float2 position, constant Chroma
     float2 fromCentre = (position - size * 0.5f) / (size.x * 0.5f);
     float2 redShift = u.redOffset + fromCentre * u.redRadial;
     float2 blueShift = u.blueOffset + fromCentre * u.blueRadial;
+    // The vertical fringes of the two halves can differ, so each has its own amount.
+    float down = (position.y - size.y * 0.5f) / (size.y * 0.5f); // -1 top, +1 bottom
+    float above = max(-down, 0.0f);
+    float below = max(down, 0.0f);
+    redShift.y += u.redTop * above + u.redBottom * below;
+    blueShift.y += u.blueTop * above + u.blueBottom * below;
 
     float red = resample(src, index - redShift, 0u, u.filterMode);
     float blue = resample(src, index - blueShift, 2u, u.filterMode);

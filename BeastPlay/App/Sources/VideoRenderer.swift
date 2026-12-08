@@ -124,7 +124,7 @@ final class FrameStore: @unchecked Sendable {
     }
 }
 
-/// Must match `ChromaUniforms` in ChromaShader.metal (32 bytes).
+/// Must match `ChromaUniforms` in ChromaShader.metal (48 bytes).
 struct ChromaUniforms {
     var redOffset: SIMD2<Float>
     var blueOffset: SIMD2<Float>
@@ -132,6 +132,10 @@ struct ChromaUniforms {
     var blueRadial: Float
     var filterMode: UInt32
     var compareMode: UInt32
+    var redTop: Float
+    var redBottom: Float
+    var blueTop: Float
+    var blueBottom: Float
 }
 
 /// Must match `EdgeUniforms` in ChromaShader.metal (32 bytes).
