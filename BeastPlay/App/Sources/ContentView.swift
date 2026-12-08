@@ -62,6 +62,13 @@ struct ContentView: View {
                 if text != nil { fullScreen = false }
             }
         }
+        // Drawn over the controls, not presented as a new screen: iOS keeps the glasses scene
+        // only while the screen that asked for it is presented.
+        .overlay {
+            if browsing {
+                GlassesBrowser(model: model, feed: model.screenFeed) { browsing = false }
+            }
+        }
         // Apple's translation session lives only as long as a view that asked for it.
         .translationTask(translator.configuration) { session in
             await translator.serve(session)
@@ -72,9 +79,6 @@ struct ContentView: View {
     private var browserSection: some View {
         Section {
             Button("افتح المتصفح على النظارة") { browsing = true }
-                .fullScreenCover(isPresented: $browsing) {
-                    GlassesBrowser(model: model, feed: model.screenFeed)
-                }
             Text("آخر حالة: \(model.screenFeed.status)").font(.footnote)
         } header: {
             Text("متصفح مع تصحيح الانحراف (تجريبي)")
@@ -265,6 +269,19 @@ struct ContentView: View {
         }
     }
 
+    /// For values tuned near zero: most of the slider's travel is at the small end, and the
+    /// buttons move one small step.
+    private func fineFraction(_ title: String, _ value: Binding<Double>, upTo limit: Double) -> some View {
+        let travel = Binding<Double>(get: { max(0, value.wrappedValue / limit).squareRoot() },
+                                     set: { value.wrappedValue = limit * $0 * $0 })
+        return VStack(alignment: .leading) {
+            LabeledContent(title, value: String(format: "%.2f%%", value.wrappedValue * 100))
+            Slider(value: travel, in: 0...1)
+                .environment(\.layoutDirection, .leftToRight)
+            Stepper("خطوة صغيرة", value: value, in: 0...limit, step: 0.0005)
+        }
+    }
+
     private var motionSection: some View {
         Section {
             Picker("توليد الإطارات", selection: $model.generatedFrames) {
@@ -396,7 +413,7 @@ struct ContentView: View {
     private var glowSection: some View {
         Section {
             fraction("تخفيف الأزرق عند الأطراف", $model.edgeBlue, 0...1)
-            fraction("عرض الشريط المخفَّف", $model.edgeWidth, 0.02...0.2)
+            fineFraction("عرض الشريط المخفَّف", $model.edgeWidth, upTo: 0.2)
             fraction("تصغير الصورة (إطار أسود حولها)", $model.pictureShrink, 0...0.15)
             Button("ألغِ الاثنين") {
                 model.edgeBlue = 0

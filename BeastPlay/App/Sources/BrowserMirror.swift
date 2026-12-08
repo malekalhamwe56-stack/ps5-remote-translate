@@ -15,6 +15,8 @@ import WebKit
 final class ScreenFeed: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var status = "لم يُجرَّب بعد"
+    /// Pictures that arrived in the last full second.
+    @Published private(set) var rate = 0
     /// Quarter turns added by the user in case the captured picture arrives sideways.
     var turns: Int {
         get { lock.lock(); defer { lock.unlock() }; return quarterTurns }
@@ -42,6 +44,7 @@ final class ScreenFeed: ObservableObject {
     func start() {
         lock.lock(); wanted = true; lock.unlock()
         status = "ينتظر موافقتك على تسجيل الشاشة"
+        rate = 0
         let recorder = RPScreenRecorder.shared()
         let available = recorder.isAvailable
         Trail.note("browser capture requested, available \(available)")
@@ -62,6 +65,7 @@ final class ScreenFeed: ObservableObject {
             recorder.stopCapture { _ in }
         }
         running = false
+        rate = 0
     }
 
     private func started(_ error: Error?, available: Bool) {
@@ -151,11 +155,15 @@ final class ScreenFeed: ObservableObject {
         count += 1
         let now = CACurrentMediaTime()
         guard now - windowStart >= 1 else { return }
-        let text = "يعمل: \(CVPixelBufferGetWidth(input))×\(CVPixelBufferGetHeight(input))، اتجاه \(orientation)، \(count) صورة بالثانية"
+        let pictures = count
+        let text = "يعمل: \(CVPixelBufferGetWidth(input))×\(CVPixelBufferGetHeight(input))، اتجاه \(orientation)، \(pictures) صورة بالثانية"
         count = 0
         windowStart = now
         DispatchQueue.main.async { [weak self] in
-            if self?.running == true { self?.status = text }
+            guard let self, self.running else { return }
+            if self.rate == 0 { Trail.note("browser capture delivering pictures") }
+            self.rate = pictures
+            self.status = text
         }
     }
 }
@@ -210,8 +218,8 @@ private struct BrowserWebView: UIViewRepresentable {
 struct GlassesBrowser: View {
     @ObservedObject var model: AppModel
     @ObservedObject var feed: ScreenFeed
+    let close: () -> Void
     @StateObject private var web = WebHolder()
-    @Environment(\.dismiss) private var dismiss
     @State private var typing = false
     @State private var address = ""
 
@@ -231,7 +239,7 @@ struct GlassesBrowser: View {
                     HStack {
                         VStack(spacing: 12) { closeButton; addressButton; Spacer(); backButton; reloadButton }
                         Spacer()
-                        VStack(spacing: 12) { sendButton; Spacer(); turnButton; eraseButton }
+                        VStack(spacing: 12) { sendButton; readout; Spacer(); turnButton; eraseButton }
                     }
                     .padding(12)
                 } else {
@@ -239,6 +247,7 @@ struct GlassesBrowser: View {
                         HStack(spacing: 12) { closeButton; addressButton; backButton; reloadButton }
                         Text("اقلب التلفون بالعرض").font(.footnote).foregroundStyle(.white)
                         Spacer()
+                        readout
                         HStack(spacing: 12) { sendButton; turnButton; eraseButton }
                     }
                     .padding(.vertical, 60)
@@ -295,7 +304,18 @@ struct GlassesBrowser: View {
         .accessibilityLabel(label)
     }
 
-    private var closeButton: some View { icon("xmark", "إغلاق") { dismiss() } }
+    /// Outside the box, for a screenshot when nothing reaches the glasses: whether iOS has
+    /// given the app the glasses screen, and how many captured pictures arrive a second.
+    private var readout: some View {
+        VStack(spacing: 2) {
+            Text(model.displayText == nil ? "نظارة ✗" : "نظارة ✓")
+            Text(feed.running ? "لقط \(feed.rate)/ث" : "لقط ✗")
+        }
+        .font(.caption2)
+        .foregroundStyle(.white)
+    }
+
+    private var closeButton: some View { icon("xmark", "إغلاق") { close() } }
     private var addressButton: some View { icon("magnifyingglass", "العنوان") { typing = true } }
     private var backButton: some View { icon("chevron.backward", "رجوع") { _ = web.view.goBack() } }
     private var reloadButton: some View { icon("arrow.clockwise", "إعادة تحميل") { _ = web.view.reload() } }

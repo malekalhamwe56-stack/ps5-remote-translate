@@ -82,9 +82,11 @@ final class ExternalSceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = ExternalViewController()
         window.isHidden = false
         self.window = window
+        Trail.note("external display connected")
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
+        Trail.note("external display disconnected")
         window = nil
         AppModel.shared.displayText = nil
         AppModel.shared.displayHeadroom = nil
