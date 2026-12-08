@@ -231,9 +231,16 @@ fragment float4 pattern_fragment(VideoVertex in [[stage_in]],
     return float4(float3(on), 1.0f);
 }
 
-// Draws an already converted picture. At exactly half size each output pixel is the mean of four.
+// Draws an already converted picture. One bilinear read averages up to 2x2 source pixels (at
+// exactly half size, the mean of four); shrinking further, as from 8K, four reads cover more.
 fragment float4 resample_fragment(VideoVertex in [[stage_in]],
                                   texture2d<float> picture [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    return picture.sample(s, in.uv);
+    float2 size = float2(picture.get_width(), picture.get_height());
+    float2 covered = fwidth(in.uv) * size; // source pixels under one output pixel
+    if (max(covered.x, covered.y) <= 2.5f) return picture.sample(s, in.uv);
+    float2 d = covered * 0.25f / size;
+    return 0.25f * (picture.sample(s, in.uv + d) + picture.sample(s, in.uv - d)
+                  + picture.sample(s, in.uv + float2(d.x, -d.y))
+                  + picture.sample(s, in.uv + float2(-d.x, d.y)));
 }

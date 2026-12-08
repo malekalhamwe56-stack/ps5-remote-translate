@@ -199,11 +199,11 @@ final class AppModel: ObservableObject {
             Trail.note("generated frames between two: \(generatedFrames)")
         }
     }
-    /// Experimental 4K processing, never saved.
-    @Published var supersample = false {
+    /// Experimental, never saved: enlarge before shrinking to the screen.
+    @Published var supersample = 0 { // 0 off, 4 or 8 for 4K or 8K processing
         didSet {
             supersampleText = ""
-            Trail.note("4K processing \(supersample ? "on" : "off")")
+            Trail.note("processing before display: \(supersample == 0 ? "off" : "\(supersample)K")")
         }
     }
     /// Written by the renderer; not published, the screen reads it once a second.

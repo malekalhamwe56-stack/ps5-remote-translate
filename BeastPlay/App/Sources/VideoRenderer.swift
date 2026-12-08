@@ -235,47 +235,57 @@ private final class GPURetainer: @unchecked Sendable {
 }
 
 /// Experimental: the converted picture is enlarged by Apple's MetalFX spatial scaler (not a
-/// machine-learning model) to 3840x2160, and the screen pass then shrinks it to the screen.
+/// machine-learning model) to 3840x2160, or in two such steps to 7680x4320, and the screen
+/// pass then shrinks it to the screen. No screen here shows either size.
 private final class Supersampler {
-    private let input: any MTLTexture
-    private let scaler: any MTLFXSpatialScaler
-    let output: any MTLTexture
+    private let scalers: [any MTLFXSpatialScaler]
+    private let textures: [any MTLTexture] // the input, then the output of each step
+    private let level: Int
+    var output: any MTLTexture { textures[textures.count - 1] }
     private var done: (ObjectIdentifier, Int)?
 
-    init?(device: any MTLDevice, width: Int, height: Int) {
-        // 1080p becomes 3840x2160; smaller streams are doubled.
+    init?(device: any MTLDevice, width: Int, height: Int, level: Int) {
+        guard MTLFXSpatialScalerDescriptor.supportsDevice(device) else { return nil }
+        // 1080p becomes 3840x2160 (smaller streams are doubled); 8K doubles that once more.
         let factor = height >= 1080 ? 3840.0 / Double(width) : 2.0
-        let outputWidth = Int((Double(width) * factor).rounded())
-        let outputHeight = Int((Double(height) * factor).rounded())
-        let descriptor = MTLFXSpatialScalerDescriptor()
-        descriptor.inputWidth = width
-        descriptor.inputHeight = height
-        descriptor.outputWidth = outputWidth
-        descriptor.outputHeight = outputHeight
-        descriptor.colorTextureFormat = .bgra8Unorm
-        descriptor.outputTextureFormat = .bgra8Unorm
-        descriptor.colorProcessingMode = .perceptual
-        guard MTLFXSpatialScalerDescriptor.supportsDevice(device),
-              let scaler = descriptor.makeSpatialScaler(device: device)
-        else { return nil }
+        var sizes = [(width, height),
+                     (Int((Double(width) * factor).rounded()), Int((Double(height) * factor).rounded()))]
+        if level == 8 { sizes.append((sizes[1].0 * 2, sizes[1].1 * 2)) }
 
-        func texture(_ w: Int, _ h: Int, _ usage: MTLTextureUsage) -> (any MTLTexture)? {
-            let texture = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-            texture.usage = usage
-            texture.storageMode = .private
-            return device.makeTexture(descriptor: texture)
+        var scalers: [any MTLFXSpatialScaler] = []
+        for step in 1..<sizes.count {
+            let descriptor = MTLFXSpatialScalerDescriptor()
+            descriptor.inputWidth = sizes[step - 1].0
+            descriptor.inputHeight = sizes[step - 1].1
+            descriptor.outputWidth = sizes[step].0
+            descriptor.outputHeight = sizes[step].1
+            descriptor.colorTextureFormat = .bgra8Unorm
+            descriptor.outputTextureFormat = .bgra8Unorm
+            descriptor.colorProcessingMode = .perceptual
+            guard let scaler = descriptor.makeSpatialScaler(device: device) else { return nil }
+            scalers.append(scaler)
         }
-        guard let input = texture(width, height, scaler.colorTextureUsage.union([.renderTarget, .shaderRead])),
-              let output = texture(outputWidth, outputHeight, scaler.outputTextureUsage.union(.shaderRead))
-        else { return nil }
-        self.scaler = scaler
-        self.input = input
-        self.output = output
+
+        var textures: [any MTLTexture] = []
+        for (index, size) in sizes.enumerated() {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: size.0, height: size.1, mipmapped: false)
+            var usage: MTLTextureUsage = [.shaderRead]
+            if index == 0 { usage.formUnion(.renderTarget) }
+            if index < scalers.count { usage.formUnion(scalers[index].colorTextureUsage) }
+            if index > 0 { usage.formUnion(scalers[index - 1].outputTextureUsage) }
+            descriptor.usage = usage
+            descriptor.storageMode = .private
+            guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+            textures.append(texture)
+        }
+        self.scalers = scalers
+        self.textures = textures
+        self.level = level
     }
 
-    func matches(width: Int, height: Int) -> Bool {
-        input.width == width && input.height == height
+    func matches(width: Int, height: Int, level: Int) -> Bool {
+        textures[0].width == width && textures[0].height == height && self.level == level
     }
 
     /// Converts and enlarges a picture once; drawing the same one again reuses the result.
@@ -283,17 +293,19 @@ private final class Supersampler {
                 convert: (any MTLRenderCommandEncoder) -> Void) -> Bool {
         if let done, done == (picture, count) { return true }
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = input
+        pass.colorAttachments[0].texture = textures[0]
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
         convert(encoder)
         encoder.endEncoding()
-        scaler.colorTexture = input
-        scaler.outputTexture = output
-        scaler.inputContentWidth = input.width
-        scaler.inputContentHeight = input.height
-        scaler.encode(commandBuffer: commands)
+        for (index, scaler) in scalers.enumerated() {
+            scaler.colorTexture = textures[index]
+            scaler.outputTexture = textures[index + 1]
+            scaler.inputContentWidth = textures[index].width
+            scaler.inputContentHeight = textures[index].height
+            scaler.encode(commandBuffer: commands)
+        }
         done = (picture, count)
         return true
     }
@@ -407,23 +419,27 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         }
 
         var enlarged: (any MTLTexture)?
-        if model.supersample && tenBit {
+        if model.supersample > 0 && tenBit {
             model.supersampleText = "لا يعمل مع بث HDR (10-bit)"
-        } else if model.supersample && !model.showOriginal, let frame, luma != nil, chroma != nil {
+        } else if model.supersample > 0 && !model.showOriginal, let frame, luma != nil, chroma != nil {
             let sourceWidth = CVPixelBufferGetWidth(frame)
             let sourceHeight = CVPixelBufferGetHeight(frame)
-            if supersampler?.matches(width: sourceWidth, height: sourceHeight) != true {
-                supersampler = Supersampler(device: core.device, width: sourceWidth, height: sourceHeight)
+            if supersampler?.matches(width: sourceWidth, height: sourceHeight, level: model.supersample) != true {
+                supersampler = nil // free the old textures before making new ones
+                supersampler = Supersampler(device: core.device, width: sourceWidth, height: sourceHeight,
+                                            level: model.supersample)
             }
             if let supersampler,
                supersampler.encode(commands, picture: ObjectIdentifier(frame), count: model.frames.serial,
                                    convert: { convert($0, upscaling: false) }) {
                 enlarged = supersampler.output
-                model.supersampleText = "عالج \(supersampler.output.width)×\(supersampler.output.height)، وعرض على \(width)×\(height)"
+                let heat = ProcessInfo.processInfo.thermalState
+                model.supersampleText = "عالج \(supersampler.output.width)×\(supersampler.output.height)، وعرض على \(width)×\(height)، \(model.frames.shownPerSecond) صورة/ث"
+                    + (heat == .serious || heat == .critical ? "، التلفون سخن" : "")
             } else {
                 model.supersampleText = "المكبّر غير متاح"
             }
-        } else if !model.supersample {
+        } else if model.supersample == 0 {
             supersampler = nil
         }
 

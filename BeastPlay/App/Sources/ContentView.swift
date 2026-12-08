@@ -222,7 +222,7 @@ struct ContentView: View {
             Toggle("HDR10 (تجريبي)", isOn: $model.hdr)
                 .disabled(!model.hevc)
             if model.hdr && model.hevc {
-                Text("فعّل HDR في إعدادات PS5. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
+                Text("فعّل HDR في إعدادات PS5. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K و8K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
                     .font(.footnote)
             }
         }
@@ -324,8 +324,12 @@ struct ContentView: View {
             Toggle("قسّم للمقارنة: اليسار أصلي، اليمين محسّن", isOn: $model.splitCompare)
             slider("الحدة", $model.color.sharpness, 0...2, 0.05)
             slider("وضوح التفاصيل", $model.clarity, 0...1.5, 0.05)
-            Toggle("معالجة 4K ثم تصغير للشاشة", isOn: $model.supersample)
-            if model.supersample {
+            Picker("معالجة ثم تصغير للشاشة", selection: $model.supersample) {
+                Text("متوقف").tag(0)
+                Text("4K").tag(4)
+                Text("8K").tag(8)
+            }
+            if model.supersample > 0 {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     Text(model.supersampleText.isEmpty ? "ينتظر الفيديو" : model.supersampleText)
                         .font(.footnote)
@@ -334,7 +338,7 @@ struct ContentView: View {
         } header: {
             Text("الوضوح (تجريبي)")
         } footer: {
-            Text("«الحدة» و«وضوح التفاصيل» يغيّران مظهر صورة البث نفسها، ولا يضيفان دقة؛ القيم العالية تُظهر حبيبات وحوافاً زائدة. معالجة 4K: مكبّر Apple (MetalFX) يكبّر ثم تُصغَّر الصورة إلى دقة شاشتك، وغالباً لا ترى فرقاً. ليس ذكاءً اصطناعياً ويزيد الحرارة. تصغير الصورة في قسم الوهج الأزرق يقلل وضوحها.")
+            Text("«الحدة» و«وضوح التفاصيل» يغيّران مظهر صورة البث نفسها، ولا يضيفان دقة؛ القيم العالية تُظهر حبيبات وحوافاً زائدة. معالجة 4K أو 8K: مكبّر Apple (MetalFX) يكبّر ثم تُصغَّر الصورة إلى دقة شاشتك، وغالباً لا ترى فرقاً. لا شاشة هنا تعرض 4K أو 8K. ليست ذكاءً اصطناعياً. 8K تحسب أربعة أضعاف 4K: حرارة وبطارية أكثر، وقد ينقص عدد الصور بالثانية. تصغير الصورة في قسم الوهج الأزرق يقلل وضوحها.")
         }
     }
 
