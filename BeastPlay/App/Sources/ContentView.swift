@@ -48,6 +48,8 @@ struct ContentView: View {
                 translationSection
                 motionSection
                 claritySection
+                aiSection
+                expandSection
                 colorSection
                 correctionSection
                 glowSection
@@ -222,7 +224,7 @@ struct ContentView: View {
             Toggle("HDR10 (تجريبي)", isOn: $model.hdr)
                 .disabled(!model.hevc)
             if model.hdr && model.hevc {
-                Text("فعّل HDR في إعدادات PS5. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K و8K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
+                Text("هذا الخيار يطلب HDR من البلايستيشن؛ إن لم تستطع تفعيله هناك فأطفئه واستخدم «حوّل إلى HDR» بالأسفل. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K و8K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
                     .font(.footnote)
             }
         }
@@ -300,7 +302,7 @@ struct ContentView: View {
                 Text("3 إطارات (×4)").tag(3)
             }
             if model.generatedFrames == 3 && model.fps != 30 {
-                Text("وضع الـ3 إطارات يحتاج بث 30 إطاراً (30 تصير 120). البث الآن مضبوط على \(model.fps).")
+                Text("على بث 60 يصير الهدف 240 صورة بالثانية، والشاشة تعرض 120 كحد أقصى فتُسقط كل صورة ثانية: ترى تقريباً نتيجة «إطار واحد» مع حمل وحرارة أكثر.")
                     .font(.footnote)
                 Button("اضبط البث على 30 (يُطبق عند الاتصال)") { model.fps = 30 }
             }
@@ -316,6 +318,46 @@ struct ContentView: View {
             Text("الحركة (تجريبي)")
         } footer: {
             Text("نموذج Apple على الآيفون يولّد إطارات بين كل إطارين. للعبة 30 إطاراً مثل GTA VI: بث 30 مع «3 إطارات». للعبة 60: بث 60 مع «إطار واحد». يزيد التأخير على اليد (نحو 25 ms مع بث 30 أو 8 ms مع بث 60، فوق زمن التوليد)، وقد يظهر تشوّه حول الحركة السريعة والكتابة. إذا زاد «تخطّى» أو بقي الرسم قرب 60 فالجهاز أو الشاشة لا يلحقان. يحتاج iOS 26.")
+        }
+    }
+
+    private var aiSection: some View {
+        Section {
+            Toggle("تكبير Apple الذكي: بث 720p إلى 1080p", isOn: $model.aiUpscale)
+            if model.aiUpscale {
+                if model.height != 720 {
+                    Text("يعمل على بث 720p فقط. البث مضبوط الآن على \(model.height)p.").font(.footnote)
+                    Button("اضبط البث على 720p (يُطبق عند الاتصال)") { model.height = 720 }
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(model.upscaler.statusText()).font(.footnote)
+                }
+            }
+        } header: {
+            Text("تحسين بالذكاء الاصطناعي (تجريبي)")
+        } footer: {
+            Text("نموذج Apple للدقة الفائقة، يعمل على الآيفون ولا يرسل أي صورة خارجه. بث 720p يحمل تفاصيل أقل من 1080p، فقد لا يتفوق على بث 1080p العادي: قارن بنفسك وأبقِ الأوضح.")
+        }
+    }
+
+    private var expandSection: some View {
+        Section {
+            Toggle("حوّل إلى HDR (دون إعداد على PS5)", isOn: $model.expandHDR)
+            if model.expandHDR {
+                VStack(alignment: .leading) {
+                    LabeledContent("سطوع أفتح الأجزاء", value: String(format: "×%.1f", model.expandPeak))
+                    Slider(value: $model.expandPeak, in: 1.5...5, step: 0.1)
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+                if model.displayText != nil && (model.displayHeadroom ?? 1) <= 1.5 {
+                    Text("النظارة شاشة SDR فقط، فلن يظهر HDR عليها. يظهر على شاشة الآيفون حين لا تكون النظارة موصولة.")
+                        .font(.footnote)
+                }
+            }
+        } header: {
+            Text("HDR محوّل من الصورة العادية (تجريبي)")
+        } footer: {
+            Text("ليس HDR من اللعبة: التطبيق يرفع سطوع الأجزاء الفاتحة على شاشة تدعم HDR. يعمل مع توليد الإطارات ومعالجة 4K و8K.")
         }
     }
 

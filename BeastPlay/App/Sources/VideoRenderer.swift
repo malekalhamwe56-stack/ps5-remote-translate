@@ -187,6 +187,7 @@ final class RenderCore {
     let tonemapPipeline: any MTLRenderPipelineState
     let hdrVideoPipeline: any MTLRenderPipelineState
     let hdrChromaPipeline: any MTLRenderPipelineState
+    let expandPipeline: any MTLRenderPipelineState
     let textureCache: CVMetalTextureCache
 
     private init?() {
@@ -212,6 +213,7 @@ final class RenderCore {
               let tonemap = pipeline("video_vertex", "tonemap_fragment", .bgra8Unorm),
               let hdrVideo = pipeline("video_vertex", "hdr_fragment", Self.hdrFormat),
               let hdrChroma = pipeline("chroma_vertex", "chroma_fragment", Self.hdrFormat),
+              let expand = pipeline("chroma_vertex", "expand_fragment", Self.hdrFormat),
               let cache
         else { return nil }
 
@@ -224,6 +226,7 @@ final class RenderCore {
         tonemapPipeline = tonemap
         hdrVideoPipeline = hdrVideo
         hdrChromaPipeline = hdrChroma
+        expandPipeline = expand
         textureCache = cache
     }
 }
@@ -383,16 +386,18 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         let pq = tenBit && transfer == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
         let headroom = view.window?.windowScene?.screen.potentialEDRHeadroom ?? 1
         let hdrOutput = pq && headroom > 1.5 && !model.showOriginal
+        // SDR to HDR happens in the last pass only, so everything before it stays as it is.
+        let expand = model.expandHDR && !pq && headroom > 1.5 && !model.showOriginal
         // The in-app browser's pictures are already RGB; the stream's are brightness and colour.
         let rgb = frame.map { CVPixelBufferGetPixelFormatType($0) == kCVPixelFormatType_32BGRA } ?? false
         if rgb {
             model.pictureText = "صورة المتصفح"
         } else if frame != nil {
             let source = pq ? "10-bit HDR10 (PQ)" : tenBit ? "10-bit دون PQ" : "8-bit SDR"
-            let shown = hdrOutput ? "معروض HDR" : pq ? "محوّل إلى SDR" : "معروض SDR"
+            let shown = hdrOutput ? "معروض HDR" : expand ? "محوّل هنا إلى HDR" : pq ? "محوّل إلى SDR" : "معروض SDR"
             model.pictureText = "الوارد \(source)، \(shown)، هامش الشاشة \(String(format: "%.1f", Double(headroom)))"
         }
-        configure(view, hdr: hdrOutput)
+        configure(view, hdr: hdrOutput || expand)
         ensureTarget(width: width, height: height, hdr: hdrOutput)
 
         guard let corrected, let raw,
@@ -496,7 +501,12 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 
         guard let output = commands.makeRenderCommandEncoder(descriptor: screenPass) else { return }
         var uniforms = model.uniforms(applyCorrection: applyCorrection)
-        output.setRenderPipelineState(hdrOutput ? core.hdrChromaPipeline : core.chromaPipeline)
+        output.setRenderPipelineState(expand ? core.expandPipeline
+                                      : hdrOutput ? core.hdrChromaPipeline : core.chromaPipeline)
+        if expand {
+            var peak = Float(model.expandPeak)
+            output.setFragmentBytes(&peak, length: MemoryLayout<Float>.stride, index: 2)
+        }
         output.setFragmentTexture(corrected, index: 0)
         output.setFragmentBytes(&uniforms, length: MemoryLayout<ChromaUniforms>.stride, index: 0)
         var edge = EdgeUniforms(picture: picture,

@@ -17,7 +17,7 @@ CF_IMPLICIT_BRIDGING_ENABLED
 
 /// Frames to generate between two decoded ones: 0 (off), 1 or 3.
 - (void)setGeneratedFrames:(NSInteger)count;
-/// The frame rate asked from the console. Three generated frames only run on a 30 fps stream.
+/// The frame rate asked from the console.
 - (void)setStreamFramesPerSecond:(NSInteger)fps;
 /// Called from the video thread.
 - (void)submit:(CVPixelBufferRef)frame;

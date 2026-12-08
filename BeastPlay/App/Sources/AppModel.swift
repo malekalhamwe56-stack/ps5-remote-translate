@@ -199,6 +199,20 @@ final class AppModel: ObservableObject {
             Trail.note("generated frames between two: \(generatedFrames)")
         }
     }
+    /// Experimental, never saved: Apple's super resolution model on decoded frames.
+    @Published var aiUpscale = false {
+        didSet {
+            upscaler.setEnabled(aiUpscale)
+            Trail.note("AI upscaling \(aiUpscale ? "on" : "off")")
+        }
+    }
+    /// Experimental, never saved: SDR pictures shown as HDR on screens that can. A conversion
+    /// made here, not HDR from the game.
+    @Published var expandHDR = false {
+        didSet { Trail.note("SDR to HDR \(expandHDR ? "on" : "off")") }
+    }
+    /// How many times SDR white the brightest parts reach.
+    @Published var expandPeak = 2.5
     /// Experimental, never saved: enlarge before shrinking to the screen.
     @Published var supersample = 0 { // 0 off, 4 or 8 for 4K or 8K processing
         didSet {
@@ -218,12 +232,14 @@ final class AppModel: ObservableObject {
 
     let frames = FrameStore()
     let interpolator = BPInterpolator()
+    let upscaler = BPUpscaler()
     let translator = SubtitleTranslator()
     let screenFeed = ScreenFeed()
     private let stream = StreamController()
     private var gamepad: GamepadManager?
 
     private init() {
+        upscaler.next = interpolator
         interpolator.output = { [frames] pictures, rate, slots in
             frames.add(pictures.map { $0 as! CVPixelBuffer }, rate: rate, slots: slots)
         }
@@ -372,6 +388,7 @@ final class AppModel: ObservableObject {
         screenFeed.stop()
         Trail.begin("connect")
         Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), HDR \(hdr && hevc), bitrate \(bitrate) kbps, generated frames \(generatedFrames)")
+        upscaler.reset()
         interpolator.reset()
         interpolator.setStreamFramesPerSecond(fps)
         frames.clear()
@@ -380,8 +397,8 @@ final class AppModel: ObservableObject {
         message = "جارٍ الاتصال…"
         let request = StreamRequest(host: trimmedHost, console: console, height: height, fps: fps, hevc: hevc, hdr: hdr && hevc, bitrate: bitrate)
         translator.reset()
-        stream.start(request, onFrame: { [interpolator, translator] picture in
-            interpolator.submit(picture)
+        stream.start(request, onFrame: { [upscaler, translator] picture in
+            upscaler.submit(picture) // passes it on to the interpolator
             translator.submit(picture)
         }) { [weak self] error in
             self?.link = .idle
@@ -395,6 +412,7 @@ final class AppModel: ObservableObject {
         stream.stop()
         link = .idle
         needsLoginPin = false
+        upscaler.reset()
         interpolator.reset()
         frames.clear()
         translator.reset()
@@ -408,6 +426,9 @@ final class AppModel: ObservableObject {
         }
         if translator.enabled {
             Trail.note("translation: \(translator.scans) reads, \(translator.translations) lines translated")
+        }
+        if aiUpscale {
+            Trail.note("AI upscaling: \(upscaler.statusText())")
         }
         guard generatedFrames > 0 else { return }
         Trail.note("frame generation: \(interpolator.statusText()); screen draws \(frames.drawsPerSecond)/s, different pictures \(frames.shownPerSecond)/s, dropped \(frames.droppedCount)")
@@ -432,6 +453,7 @@ final class AppModel: ObservableObject {
             noteMotion()
             stream.stop()
             link = .idle
+            upscaler.reset()
             interpolator.reset()
             frames.clear()
             translator.reset()

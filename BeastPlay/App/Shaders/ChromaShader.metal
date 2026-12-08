@@ -138,13 +138,11 @@ struct EdgeUniforms {
     float sideWidth;
 };
 
-fragment float4 chroma_fragment(VertexOut in [[stage_in]],
-                                texture2d<float> src [[texture(0)]],
-                                constant ChromaUniforms &u [[buffer(0)]],
-                                constant EdgeUniforms &edge [[buffer(1)]]) {
-    float4 colour = chromaPixel(src, in.position.xy, u);
+static float4 correctedPixel(texture2d<float> src, float2 position,
+                             constant ChromaUniforms &u, constant EdgeUniforms &edge) {
+    float4 colour = chromaPixel(src, position, u);
     if (max(edge.strength, edge.sideStrength) > 0.0f) {
-        float2 p = in.position.xy;
+        float2 p = position;
         float fromSides = min(p.x - edge.picture.x, edge.picture.z - p.x);
         float fromEnds = min(p.y - edge.picture.y, edge.picture.w - p.y);
         float sides = edge.sideStrength * (1.0f - smoothstep(0.0f, max(edge.sideWidth, 1.0f), fromSides));
@@ -152,4 +150,30 @@ fragment float4 chroma_fragment(VertexOut in [[stage_in]],
         colour.b *= 1.0f - saturate(max(sides, ends)); // linear light, the source view decodes sRGB
     }
     return colour;
+}
+
+fragment float4 chroma_fragment(VertexOut in [[stage_in]],
+                                texture2d<float> src [[texture(0)]],
+                                constant ChromaUniforms &u [[buffer(0)]],
+                                constant EdgeUniforms &edge [[buffer(1)]]) {
+    return correctedPixel(src, in.position.xy, u, edge);
+}
+
+// An SDR picture on an HDR screen with its bright parts lifted, written as HDR10 (PQ,
+// BT.2020). A conversion made here: the game sent no HDR. 100 nits stands for SDR white,
+// matching the layer's metadata.
+fragment float4 expand_fragment(VertexOut in [[stage_in]],
+                                texture2d<float> src [[texture(0)]],
+                                constant ChromaUniforms &u [[buffer(0)]],
+                                constant EdgeUniforms &edge [[buffer(1)]],
+                                constant float &peak [[buffer(2)]]) {
+    float3 c = max(correctedPixel(src, in.position.xy, u, edge).rgb, float3(0.0f)); // linear light
+    float bright = saturate((max(c.r, max(c.g, c.b)) - 0.4f) / 0.6f);
+    c *= 1.0f + (peak - 1.0f) * bright * bright; // the darker parts stay as they were
+    float3 wide = float3(0.6274f * c.r + 0.3293f * c.g + 0.0433f * c.b,
+                         0.0691f * c.r + 0.9195f * c.g + 0.0114f * c.b,
+                         0.0164f * c.r + 0.0880f * c.g + 0.8956f * c.b);
+    float3 y = pow(saturate(wide * (100.0f / 10000.0f)), float3(0.1593017578125f));
+    float3 pq = pow((0.8359375f + 18.8515625f * y) / (1.0f + 18.6875f * y), float3(78.84375f));
+    return float4(pq, 1.0f);
 }

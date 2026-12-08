@@ -245,8 +245,8 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	[_lock lock];
 	// Converting a 10-bit HDR picture to 8-bit would lose what makes it HDR.
 	_otherFormat = CVPixelBufferGetPixelFormatType(frame) != kBPFormat;
-	// Three generated frames on a 60 fps stream would be 240 pictures a second.
-	BOOL wanted = _count > 0 && !_otherFormat && !(_count == 3 && _fps > 30);
+	// Three on a 60 fps stream aim at 240 pictures a second; the screen drops every second one.
+	BOOL wanted = _count > 0 && !_otherFormat;
 	if (_state != BPStateOff && (!wanted || width != _width || height != _height))
 		[self dropEngineLocked];
 	if (wanted && _state == BPStateOff)
@@ -344,8 +344,6 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 		text = @"متوقف";
 	else if (_otherFormat)
 		text = @"لا يعمل مع بث HDR (10-bit)";
-	else if (_count == 3 && _fps > 30)
-		text = @"لا يعمل: وضع الـ3 إطارات يحتاج بث 30 إطاراً، ثم أعد الاتصال";
 	else if (_state == BPStateFailed)
 		text = [NSString stringWithFormat:@"تعذر: %@", _reason ?: @""];
 	else if (_state == BPStateLoading)
