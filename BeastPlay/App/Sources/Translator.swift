@@ -45,6 +45,16 @@ final class SubtitleTranslator: ObservableObject {
             lock.lock(); quick = quickReading; lock.unlock()
         }
     }
+    /// Apple's quicker translation models, or its larger ones (iOS 26.4 and later).
+    @Published var fast = UserDefaults.standard.object(forKey: "translationFast") as? Bool ?? true {
+        didSet {
+            guard fast != oldValue else { return }
+            UserDefaults.standard.set(fast, forKey: "translationFast")
+            guard enabled else { return }
+            enabled = false // a running session keeps the old choice, so start another
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.enabled = true }
+        }
+    }
     /// Both are fractions of the screen height.
     @Published var textSize = UserDefaults.standard.object(forKey: "translationSize") as? Double ?? 0.048 {
         didSet { UserDefaults.standard.set(textSize, forKey: "translationSize") }
@@ -110,14 +120,32 @@ final class SubtitleTranslator: ObservableObject {
             translations = 0
             namesKept = 0
             namesLost = 0
-            configuration = TranslationSession.Configuration(
-                source: Locale.Language(identifier: "en"), target: Locale.Language(identifier: "ar"))
+            configuration = makeConfiguration()
         } else {
             configuration = nil
             requests?.finish()
             requests = nil
         }
         Trail.note("translation \(enabled ? "on" : "off")")
+    }
+
+    private func makeConfiguration() -> TranslationSession.Configuration {
+        let source = Locale.Language(identifier: "en")
+        let target = Locale.Language(identifier: "ar")
+        #if !BP_SDK_BEFORE_27
+        if #available(iOS 26.4, *) {
+            return TranslationSession.Configuration(source: source, target: target,
+                                                    preferredStrategy: fast ? .lowLatency : .highFidelity)
+        }
+        #endif
+        return TranslationSession.Configuration(source: source, target: target)
+    }
+
+    /// Times only, never the text, for the diagnostic log.
+    var timingNote: String? {
+        guard enabled, scans > 0 else { return nil }
+        return String(format: "stats: translation %@, reading %.0f ms, translating %.0f ms, %d readings, %d lines",
+                      fast ? "fast" : "fine", readMilliseconds, translateMilliseconds, scans, translations)
     }
 
     /// Takes the text off the screen, for a stream that starts or ends.
@@ -159,7 +187,7 @@ final class SubtitleTranslator: ObservableObject {
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = true
         request.customWords = words
-        request.minimumTextHeight = 0.015
+        request.minimumTextHeight = 0.02 // smaller print than subtitles is not looked for
         request.regionOfInterest = area
         var text = ""
         var failure = ""
@@ -252,6 +280,8 @@ final class SubtitleTranslator: ObservableObject {
             }
             return
         }
+        // The first translation loads the model; do it before a line is waiting.
+        _ = try? await session.translate("Wait here.")
         let jobs = await MainActor.run { () -> AsyncStream<Job> in
             let (stream, continuation) = AsyncStream.makeStream(of: Job.self, bufferingPolicy: .bufferingNewest(1))
             self.requests = continuation

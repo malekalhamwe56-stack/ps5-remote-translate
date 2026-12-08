@@ -403,6 +403,7 @@ final class AppModel: ObservableObject {
             Trail.note(String(format: "stats: %.1f Mbps, packet loss %.1f%%, pictures lost %d, %dx%d, shown %d/s",
                               now.mbps, now.loss * 100, now.framesLost, now.width, now.height,
                               self.frames.shownPerSecond))
+            if let timing = self.translator.timingNote { Trail.note(timing) }
         }
     }
 

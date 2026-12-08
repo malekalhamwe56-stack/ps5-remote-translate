@@ -369,6 +369,22 @@ final class WebHolder: ObservableObject {
         view.pageZoom = min(4, max(1, view.pageZoom * CGFloat(factor)))
     }
 
+    /// What the page and its video are doing, to see why nothing shows. No address, no content.
+    func report(_ done: @escaping (String) -> Void) {
+        let inWindow = view.window != nil
+        let size = view.bounds.size
+        view.evaluateJavaScript("""
+        (() => {
+          const v = document.querySelector('video');
+          return 'page ' + document.visibilityState + ' ' + innerWidth + 'x' + innerHeight
+            + (v ? ', video ' + v.videoWidth + 'x' + v.videoHeight + ' ready ' + v.readyState
+              + (v.paused ? ' paused' : ' playing') + ' at ' + Math.round(v.currentTime) : ', no video');
+        })()
+        """) { value, _ in
+            done("window \(inWindow ? "yes" : "no"), view \(Int(size.width))x\(Int(size.height)), \(value as? String ?? "script failed")")
+        }
+    }
+
     /// Removes cookies, sign-ins and caches this browser has stored.
     func forgetEverything() {
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -412,6 +428,7 @@ struct GlassesBrowser: View {
     @State private var typing = false
     @State private var address = ""
     @State private var direct = false
+    @State private var state = "" // what the page on the glasses reports
 
     var body: some View {
         ZStack { // one view, so appear and disappear do not fire on switching
@@ -502,6 +519,9 @@ struct GlassesBrowser: View {
                     }
                     Button("رجّعها للتلفون") { backToPhone() }
                         .buttonStyle(.borderedProminent)
+                    Text(state)
+                        .font(.caption2)
+                        .foregroundStyle(.gray)
                     Button("أغلق المتصفح") { close() }
                         .buttonStyle(.bordered)
                 }
@@ -514,11 +534,30 @@ struct GlassesBrowser: View {
     }
 
     private func toGlasses() {
-        guard let screen = model.glassesScreen, model.displayText != nil else { return }
+        guard let screen = model.glassesScreen, model.displayText != nil else {
+            Trail.note("browser: no glasses screen, display \(model.displayText == nil ? "none" : "reported")")
+            return
+        }
         feed.stop()
         screen.show(web: web.view)
         direct = true
+        state = ""
         Trail.note("browser moved to the glasses")
+        checkPage()
+    }
+
+    /// A little later, and again after the user has had time to press play.
+    private func checkPage() {
+        Task { @MainActor in
+            for seconds in [3, 9] {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard direct else { return }
+                web.report { text in
+                    state = text
+                    Trail.note("browser on glasses: \(text)")
+                }
+            }
+        }
     }
 
     private func backToPhone() {

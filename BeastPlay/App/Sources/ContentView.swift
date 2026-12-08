@@ -4,6 +4,10 @@ import SwiftUI
 import Translation
 import UIKit
 
+private enum AppTab: Hashable {
+    case home, picture, translation, more
+}
+
 struct ContentView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var translator: SubtitleTranslator
@@ -11,6 +15,8 @@ struct ContentView: View {
     @State private var browsing = false
     @State private var fullScreen = false
     @State private var side = 0 // which side the correction sliders act on
+    @State private var tab = AppTab.home
+    @State private var pictureTab = 0
     @FocusState private var editingNames: Bool
 
     init(model: AppModel) {
@@ -19,50 +25,35 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                statusSection
-                diagnosticsSection
-                browserSection
-                if model.link != .idle && model.displayText == nil {
-                    Section {
-                        if !fullScreen { // one picture at a time
-                            PhonePreview(model: model)
-                                .aspectRatio(16 / 9, contentMode: .fit)
-                                .overlay { SubtitleOverlay(translator: translator) }
-                                .environment(\.layoutDirection, .leftToRight)
-                        }
-                        Button("ملء الشاشة على الآيفون") { fullScreen = true }
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            Text(model.pictureText.isEmpty ? "ينتظر الفيديو" : model.pictureText)
-                                .font(.footnote)
-                        }
-                    }
-                }
-                if model.console == nil {
-                    pairingSection
-                } else {
-                    consoleSection
-                    qualitySection
-                }
+        TabView(selection: $tab) {
+            page("BeastPlay") { homeSections }
+                .tabItem { Label("الرئيسية", systemImage: "gamecontroller.fill") }
+                .tag(AppTab.home)
+            page("الصورة") { pictureSections }
+                .tabItem { Label("الصورة", systemImage: "sparkles.tv.fill") }
+                .tag(AppTab.picture)
+            page("الترجمة") {
                 translationSection
-                motionSection
-                claritySection
-                aiSection
-                expandSection
-                colorSection
-                correctionSection
-                glowSection
+                translationLookSection
+            }
+                .tabItem { Label("الترجمة", systemImage: "captions.bubble.fill") }
+                .tag(AppTab.translation)
+            page("المزيد") {
+                messageSection
+                browserSection
+                diagnosticsSection
                 capabilitySection
                 logSection
                 aboutSection
             }
-            .navigationTitle("BeastPlay")
-            .fullScreenCover(isPresented: $fullScreen) { fullScreenPicture }
-            // Only one screen may draw the stream at a time.
-            .onChange(of: model.displayText) { _, text in
-                if text != nil { fullScreen = false }
-            }
+                .tabItem { Label("المزيد", systemImage: "square.grid.2x2.fill") }
+                .tag(AppTab.more)
+        }
+        .tint(Theme.accent)
+        .fullScreenCover(isPresented: $fullScreen) { fullScreenPicture }
+        // Only one screen may draw the stream at a time.
+        .onChange(of: model.displayText) { _, text in
+            if text != nil { fullScreen = false }
         }
         // Drawn over the controls, not presented as a new screen: iOS keeps the glasses scene
         // only while the screen that asked for it is presented.
@@ -78,14 +69,190 @@ struct ContentView: View {
         .environment(\.layoutDirection, .rightToLeft)
     }
 
+    private func page<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        NavigationStack {
+            Form {
+                Group { content() }
+                    .listRowBackground(Theme.row)
+            }
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background { Backdrop() }
+            .navigationTitle(title)
+        }
+    }
+
+    @ViewBuilder private var homeSections: some View {
+        heroSection
+        messageSection
+        if model.link == .streaming {
+            liveSection
+        }
+        previewSection(on: .home)
+        if model.console == nil {
+            pairingSection
+        } else {
+            qualitySection
+            consoleSection
+        }
+    }
+
+    @ViewBuilder private var pictureSections: some View {
+        Section {
+            Picker("القسم", selection: $pictureTab) {
+                Text("الوضوح").tag(0)
+                Text("الألوان").tag(1)
+                Text("الانحراف").tag(2)
+                Text("الحركة").tag(3)
+            }
+            .pickerStyle(.segmented)
+        }
+        previewSection(on: .picture)
+        switch pictureTab {
+        case 1:
+            colorSection
+        case 2:
+            correctionSection
+            glowSection
+        case 3:
+            motionSection
+        default:
+            claritySection
+            aiSection
+            expandSection
+        }
+    }
+
+    /// The stream on the phone, only without glasses and only on the page being looked at.
+    @ViewBuilder private func previewSection(on page: AppTab) -> some View {
+        if model.link != .idle && model.displayText == nil && tab == page {
+            Section {
+                if !fullScreen { // one picture at a time
+                    PhonePreview(model: model)
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .overlay { SubtitleOverlay(translator: translator) }
+                        .environment(\.layoutDirection, .leftToRight)
+                        .listRowInsets(EdgeInsets())
+                }
+                Button {
+                    fullScreen = true
+                } label: {
+                    Label("ملء الشاشة على الآيفون", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(model.pictureText.isEmpty ? "ينتظر الفيديو" : model.pictureText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// The connect button and what is plugged in.
+    private var heroSection: some View {
+        Section {
+            VStack(spacing: 18) {
+                HStack(spacing: 10) {
+                    Chip(symbol: "eyeglasses", title: model.displayText ?? "النظارة غير موصولة",
+                         on: model.displayText != nil)
+                    Chip(symbol: "gamecontroller.fill", title: model.gamepadName ?? "لا توجد يد",
+                         on: model.gamepadName != nil)
+                }
+                if let console = model.console {
+                    Button {
+                        if model.link == .idle { model.connect() } else { model.disconnect() }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: model.link == .idle ? "play.fill" : "stop.fill")
+                                .font(.system(size: 40, weight: .black))
+                            Text(model.link == .idle ? "اتصل" : "افصل")
+                                .font(.headline)
+                        }
+                    }
+                    .buttonStyle(OrbStyle(colors: model.link == .idle ? Theme.go : Theme.stop))
+                    .padding(.top, 6)
+                    Text(model.link == .streaming ? "يبث من \(console.nickname)"
+                         : model.link == .connecting ? "جارٍ الاتصال…" : console.nickname)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "gamecontroller.fill")
+                        .font(.system(size: 54))
+                        .foregroundStyle(LinearGradient(colors: Theme.go, startPoint: .top, endPoint: .bottom))
+                        .shadow(color: Theme.go[0].opacity(0.7), radius: 18, y: 10)
+                        .rotation3DEffect(.degrees(18), axis: (x: 1, y: -0.4, z: 0))
+                    Text("اربط جهاز PS5 لتبدأ").font(.headline)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+            .raised(26)
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
+
+    @ViewBuilder private var messageSection: some View {
+        if !model.message.isEmpty || model.needsLoginPin {
+            Section {
+                if !model.message.isEmpty {
+                    Label(model.message, systemImage: "info.circle.fill")
+                }
+                if model.needsLoginPin {
+                    SecureField("رمز الدخول", text: $model.loginPin)
+                        .keyboardType(.numberPad)
+                    Button("أرسل الرمز") { model.submitLoginPin() }
+                }
+            }
+        }
+    }
+
+    /// How the video is arriving, live.
+    private var liveSection: some View {
+        Section {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let now = model.stats
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                          spacing: 10) {
+                    Tile(title: "الواصل فعلياً", symbol: "arrow.down.circle.fill",
+                         value: now.mbps > 0 ? String(format: "%.1f Mbps", now.mbps) : "…",
+                         color: Theme.accent)
+                    Tile(title: "دقة الصورة", symbol: "rectangle.inset.filled",
+                         value: now.width > 0 ? "\(now.width)×\(now.height)" : "…", color: .white)
+                    Tile(title: "ضياع الشبكة", symbol: "wifi.exclamationmark",
+                         value: String(format: "%.1f%%", now.loss * 100),
+                         color: now.loss > 0.01 ? .orange : .green)
+                    Tile(title: "صور ضاعت", symbol: "photo.badge.exclamationmark.fill",
+                         value: "\(now.framesLost)", color: .white)
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("البث الآن")
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
+
+    private func help(_ text: String) -> some View {
+        DisclosureGroup {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } label: {
+            Label("شرح", systemImage: "info.circle")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var browserSection: some View {
         Section {
             Button("افتح المتصفح على النظارة") { browsing = true }
             Text("آخر حالة: \(model.screenFeed.status)").font(.footnote)
+            help("«مباشر»: الصفحة نفسها تنتقل إلى النظارة وتتحكم بها من التلفون، دون تصحيح الانحراف. «تصحيح» (تجريبي): يلتقط شاشة التطبيق هو فقط ويمررها على التصحيح دون حفظ أو إرسال أي صورة، وقد يرفضه iOS والنظارة موصولة، والمحتوى المحمي قد يظهر أسود. فتح المتصفح يقطع بث PS5.")
         } header: {
             Text("متصفح مع تصحيح الانحراف (تجريبي)")
-        } footer: {
-            Text("«مباشر»: الصفحة نفسها تنتقل إلى النظارة وتتحكم بها من التلفون، دون تصحيح الانحراف. «تصحيح» (تجريبي): يلتقط شاشة التطبيق هو فقط ويمررها على التصحيح دون حفظ أو إرسال أي صورة، وقد يرفضه iOS والنظارة موصولة، والمحتوى المحمي قد يظهر أسود. فتح المتصفح يقطع بث PS5.")
         }
     }
 
@@ -111,16 +278,6 @@ struct ContentView: View {
         .persistentSystemOverlays(.hidden)
     }
 
-    private var statusSection: some View {
-        Section("الحالة") {
-            LabeledContent("النظارة", value: model.displayText ?? "غير موصولة")
-            LabeledContent("يد التحكم", value: model.gamepadName ?? "غير موصولة")
-            if !model.message.isEmpty {
-                Text(model.message)
-            }
-        }
-    }
-
     private var diagnosticsSection: some View {
         Section {
             Button("انسخ سجل التشخيص") {
@@ -132,10 +289,9 @@ struct ContentView: View {
                 Trail.clear()
                 model.message = "مُسح السجل."
             }
+            help("خطوات آخر محاولة ربط أو تسجيل دخول أو اتصال، ومنها عنوان IP المحلي. يبقى على الهاتف حتى تنسخه. لا يحوي كلمة المرور ولا رمز الربط ولا Account ID.")
         } header: {
             Text("التشخيص")
-        } footer: {
-            Text("خطوات آخر محاولة ربط أو تسجيل دخول أو اتصال، ومنها عنوان IP المحلي. يبقى على الهاتف حتى تنسخه. لا يحوي كلمة المرور ولا رمز الربط ولا Account ID.")
         }
     }
 
@@ -177,33 +333,33 @@ struct ContentView: View {
     }
 
     private var consoleSection: some View {
-        Section(model.console?.nickname ?? "PS5") {
+        Section {
             hostField
-            Button("أيقظ الجهاز") { model.wake() }
-                .onAppear { Trail.note("paired console screen shown") }
-            if model.link == .idle {
-                Button("اتصل") { model.connect() }
-            } else {
-                Button("افصل", role: .destructive) { model.disconnect() }
+            Button {
+                model.wake()
+            } label: {
+                Label("أيقظ الجهاز", systemImage: "sunrise.fill")
             }
-            if model.needsLoginPin {
-                SecureField("رمز الدخول", text: $model.loginPin)
-                    .keyboardType(.numberPad)
-                Button("أرسل الرمز") { model.submitLoginPin() }
-            }
+            .onAppear { Trail.note("paired console screen shown") }
             Button("انسَ هذا الجهاز", role: .destructive) { model.forget() }
+        } header: {
+            Text(model.console?.nickname ?? "PS5")
         }
     }
 
     private var qualitySection: some View {
-        Section("جودة البث (تُطبق عند الاتصال)") { // higher bitrate: less compression, needs a strong network
-            Picker("الدقة", selection: $model.height) {
-                Text("720p").tag(720)
-                Text("1080p").tag(1080)
+        Section {
+            choice("الدقة") {
+                Picker("الدقة", selection: $model.height) {
+                    Text("720p").tag(720)
+                    Text("1080p").tag(1080)
+                }
             }
-            Picker("الإطارات", selection: $model.fps) {
-                Text("30").tag(30)
-                Text("60").tag(60)
+            choice("الإطارات بالثانية") {
+                Picker("الإطارات", selection: $model.fps) {
+                    Text("30").tag(30)
+                    Text("60").tag(60)
+                }
             }
             Picker("معدل البت", selection: $model.bitrate) {
                 Text("تلقائي").tag(0)
@@ -213,37 +369,50 @@ struct ContentView: View {
                 Text("100 Mbps (تجريبي)").tag(100000)
                 Text("200 Mbps (تجريبي)").tag(200000)
             }
-            if model.link == .streaming {
-                streamStats
+            Button {
+                model.height = 1080
+                model.fps = 60
+                model.bitrate = 30000
+                model.hevc = true
+                model.message = "ضُبط على 1080p و60 و30 Mbps وHEVC. يُطبق عند الاتصال."
+            } label: {
+                Label("اضبط أفضل جودة", systemImage: "wand.and.stars")
             }
-            Text("الرقم المختار طلب من التطبيق، والبلايستيشن هو من يقرر كم يرسل. إذا لم يزد «الواصل فعلياً» فلن يزيد الوضوح. الأرقام العالية قد تقطّع البث أو تمنع الاتصال.")
-                .font(.footnote)
-            Toggle("HEVC (H.265)", isOn: $model.hevc)
-            Toggle("HDR10 (تجريبي)", isOn: $model.hdr)
-                .disabled(!model.hevc)
-            if model.hdr && model.hevc {
-                Text("هذا الخيار يطلب HDR من البلايستيشن؛ إن لم تستطع تفعيله هناك فأطفئه واستخدم «حوّل إلى HDR» بالأسفل. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K و8K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
-                    .font(.footnote)
+            DisclosureGroup("خيارات متقدمة") {
+                Toggle("HEVC (H.265)", isOn: $model.hevc)
+                Toggle("HDR10 من PS5 (تجريبي)", isOn: $model.hdr)
+                    .disabled(!model.hevc)
+                if model.hdr && model.hevc {
+                    Text("هذا الخيار يطلب HDR من البلايستيشن؛ إن لم تستطع تفعيله هناك فأطفئه واستخدم «حوّل إلى HDR» في صفحة الصورة. يظهر HDR على شاشة الآيفون (أو شاشة HDR)، والنظارة تعرضه محوّلاً إلى SDR. توليد الإطارات ومعالجة 4K و8K لا يعملان معه، وتعديل الألوان لا يُطبّق على صورة HDR.")
+                        .font(.footnote)
+                }
             }
+            help("تُطبق عند الاتصال. معدل البت طلب من التطبيق، والبلايستيشن هو من يقرر كم يرسل؛ الأرقام العالية جداً قد تزيد الضياع فتسوء الصورة. للجودة: وصّل البلايستيشن بكابل، والآيفون على شبكة 5 أو 6 GHz قريباً من الراوتر، وأطفئ وضع الطاقة المنخفضة و AirDrop.")
+        } header: {
+            Text("جودة البث")
         }
     }
 
-    private var streamStats: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let now = model.stats
-            LabeledContent("الواصل فعلياً", value: now.mbps > 0 ? String(format: "%.1f Mbps", now.mbps) : "ينتظر القياس")
-            LabeledContent("دقة الصورة الواصلة", value: now.width > 0 ? "\(now.width)×\(now.height)" : "ينتظر")
-            LabeledContent("ضياع الشبكة", value: String(format: "%.1f%%", now.loss * 100))
-            LabeledContent("صور ضاعت", value: "\(now.framesLost)")
+    private func choice<Content: View>(_ title: String, @ViewBuilder picker: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.footnote).foregroundStyle(.secondary)
+            picker().pickerStyle(.segmented)
         }
     }
 
     private var translationSection: some View {
         Section {
-            Toggle("ترجمة نص اللعبة للعربي", isOn: $translator.enabled)
+            Toggle(isOn: $translator.enabled) {
+                Label("ترجمة نص اللعبة للعربي", systemImage: "captions.bubble.fill")
+            }
+            Picker("نوع الترجمة", selection: $translator.fast) {
+                Text("أسرع").tag(true)
+                Text("أدق (أبطأ)").tag(false)
+            }
+            .pickerStyle(.segmented)
             if translator.enabled {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(translator.statusText).font(.footnote)
+                    Text(translator.statusText).font(.footnote).foregroundStyle(.secondary)
                 }
                 if !translator.english.isEmpty {
                     Text(translator.english)
@@ -251,33 +420,39 @@ struct ContentView: View {
                         .environment(\.layoutDirection, .leftToRight)
                     Text(translator.arabic)
                 }
-                Picker("منطقة القراءة", selection: $translator.area) {
-                    Text("الحوارات (أسفل الوسط)").tag(SubtitleTranslator.Area.subtitles)
-                    Text("النصف السفلي كله").tag(SubtitleTranslator.Area.lowerHalf)
-                }
-                Toggle("قراءة سريعة (أسرع، وقد تكون أقل دقة)", isOn: $translator.quickReading)
-                DisclosureGroup("أسماء وكلمات أضيفها") {
-                    Text("سطر لكل اسم، مثل: Mendez = مينديز")
-                        .font(.footnote)
-                    TextEditor(text: $translator.ownNames)
-                        .frame(minHeight: 100)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .environment(\.layoutDirection, .leftToRight)
-                        .focused($editingNames)
-                    if editingNames {
-                        Button("تم (أغلق لوحة المفاتيح)") { editingNames = false }
-                    }
-                }
-                Button("امسح الترجمات المحفوظة مؤقتاً", role: .destructive) { translator.forgetMemory() }
             }
+            Picker("منطقة القراءة", selection: $translator.area) {
+                Text("الحوارات (أسفل الوسط)").tag(SubtitleTranslator.Area.subtitles)
+                Text("النصف السفلي كله").tag(SubtitleTranslator.Area.lowerHalf)
+            }
+            Toggle("قراءة سريعة للنص (قد تكون أقل دقة)", isOn: $translator.quickReading)
+            help("شغّل الترجمة النصية (Subtitles) بالإنجليزي من إعدادات اللعبة. الآيفون يقرأ النص من الصورة ويترجمه على الجهاز، دون إرسال شيء لأي خدمة. أول مرة قد يطلب تنزيل اللغتين. ترجمة آلية قد تخطئ، خصوصاً بالعامية والأسماء، وتظهر بعد السطر الإنجليزي بقليل. «أسرع» تستخدم نماذج Apple التقليدية، و«أدق» تستخدم Apple Intelligence إن توفر. صورة البث الواضحة تساعد على القراءة. تزيد الحرارة وقد تؤثر على توليد الإطارات. الترجمات تبقى بالذاكرة حتى تغلق التطبيق.")
+        } header: {
+            Text("الترجمة (تجريبي)")
+        }
+    }
+
+    private var translationLookSection: some View {
+        Section {
             Toggle("سطر تجريبي لضبط المكان", isOn: $translator.showSample)
             fraction("حجم الخط", $translator.textSize, 0.025...0.09)
             fraction("الارتفاع عن أسفل الشاشة", $translator.lift, 0...0.8)
+            DisclosureGroup("أسماء وكلمات أضيفها") {
+                Text("أسماء شخصيات GTA VI الأساسية مضافة. سطر لكل اسم، مثل: Mendez = مينديز")
+                    .font(.footnote)
+                TextEditor(text: $translator.ownNames)
+                    .frame(minHeight: 100)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .focused($editingNames)
+                if editingNames {
+                    Button("تم (أغلق لوحة المفاتيح)") { editingNames = false }
+                }
+            }
+            Button("امسح الترجمات المحفوظة مؤقتاً", role: .destructive) { translator.forgetMemory() }
         } header: {
-            Text("الترجمة (تجريبي)")
-        } footer: {
-            Text("شغّل الترجمة النصية (Subtitles) بالإنجليزي من إعدادات اللعبة. الآيفون يقرأ النص من الصورة ويترجمه على الجهاز، دون إرسال شيء لأي خدمة. أول مرة قد يطلب تنزيل اللغتين. ترجمة آلية قد تخطئ، خصوصاً بالعامية والأسماء، وتظهر بعد السطر الإنجليزي بقليل. تزيد الحرارة وقد تؤثر على توليد الإطارات. الترجمات تبقى بالذاكرة حتى تغلق التطبيق. أسماء شخصيات GTA VI الأساسية مضافة مسبقاً، ويمكنك إضافة غيرها.")
+            Text("شكل الترجمة")
         }
     }
 
@@ -322,10 +497,9 @@ struct ContentView: View {
                 }
                 .font(.footnote)
             }
+            help("نموذج Apple على الآيفون يولّد إطارات بين كل إطارين. للعبة 30 إطاراً مثل GTA VI: بث 30 مع «3 إطارات». للعبة 60: بث 60 مع «إطار واحد». يزيد التأخير على اليد (نحو 25 ms مع بث 30 أو 8 ms مع بث 60، فوق زمن التوليد)، وقد يظهر تشوّه حول الحركة السريعة والكتابة. إذا زاد «تخطّى» أو بقي الرسم قرب 60 فالجهاز أو الشاشة لا يلحقان. يحتاج iOS 26.")
         } header: {
             Text("الحركة (تجريبي)")
-        } footer: {
-            Text("نموذج Apple على الآيفون يولّد إطارات بين كل إطارين. للعبة 30 إطاراً مثل GTA VI: بث 30 مع «3 إطارات». للعبة 60: بث 60 مع «إطار واحد». يزيد التأخير على اليد (نحو 25 ms مع بث 30 أو 8 ms مع بث 60، فوق زمن التوليد)، وقد يظهر تشوّه حول الحركة السريعة والكتابة. إذا زاد «تخطّى» أو بقي الرسم قرب 60 فالجهاز أو الشاشة لا يلحقان. يحتاج iOS 26.")
         }
     }
 
@@ -341,10 +515,9 @@ struct ContentView: View {
                     Text(model.upscaler.statusText()).font(.footnote)
                 }
             }
+            help("نموذج Apple للدقة الفائقة، يعمل على الآيفون ولا يرسل أي صورة خارجه. بث 720p يحمل تفاصيل أقل من 1080p، فقد لا يتفوق على بث 1080p العادي: قارن بنفسك وأبقِ الأوضح.")
         } header: {
             Text("تحسين بالذكاء الاصطناعي (تجريبي)")
-        } footer: {
-            Text("نموذج Apple للدقة الفائقة، يعمل على الآيفون ولا يرسل أي صورة خارجه. بث 720p يحمل تفاصيل أقل من 1080p، فقد لا يتفوق على بث 1080p العادي: قارن بنفسك وأبقِ الأوضح.")
         }
     }
 
@@ -362,10 +535,9 @@ struct ContentView: View {
                         .font(.footnote)
                 }
             }
+            help("ليس HDR من اللعبة: التطبيق يرفع سطوع الأجزاء الفاتحة على شاشة تدعم HDR. يعمل مع توليد الإطارات ومعالجة 4K و8K.")
         } header: {
             Text("HDR محوّل من الصورة العادية (تجريبي)")
-        } footer: {
-            Text("ليس HDR من اللعبة: التطبيق يرفع سطوع الأجزاء الفاتحة على شاشة تدعم HDR. يعمل مع توليد الإطارات ومعالجة 4K و8K.")
         }
     }
 
@@ -385,10 +557,9 @@ struct ContentView: View {
                         .font(.footnote)
                 }
             }
+            help("«الحدة» و«وضوح التفاصيل» يغيّران مظهر صورة البث نفسها، ولا يضيفان دقة؛ القيم العالية تُظهر حبيبات وحوافاً زائدة. معالجة 4K أو 8K: مكبّر Apple (MetalFX) يكبّر ثم تُصغَّر الصورة إلى دقة شاشتك، وغالباً لا ترى فرقاً. لا شاشة هنا تعرض 4K أو 8K. ليست ذكاءً اصطناعياً. 8K تحسب أربعة أضعاف 4K: حرارة وبطارية أكثر، وقد ينقص عدد الصور بالثانية. تصغير الصورة في صفحة «الانحراف» يقلل وضوحها.")
         } header: {
             Text("الوضوح (تجريبي)")
-        } footer: {
-            Text("«الحدة» و«وضوح التفاصيل» يغيّران مظهر صورة البث نفسها، ولا يضيفان دقة؛ القيم العالية تُظهر حبيبات وحوافاً زائدة. معالجة 4K أو 8K: مكبّر Apple (MetalFX) يكبّر ثم تُصغَّر الصورة إلى دقة شاشتك، وغالباً لا ترى فرقاً. لا شاشة هنا تعرض 4K أو 8K. ليست ذكاءً اصطناعياً. 8K تحسب أربعة أضعاف 4K: حرارة وبطارية أكثر، وقد ينقص عدد الصور بالثانية. تصغير الصورة في قسم الوهج الأزرق يقلل وضوحها.")
         }
     }
 
@@ -419,10 +590,9 @@ struct ContentView: View {
                 slider("قناة الأزرق", $model.color.gainB, 0.7...1.3, 0.01)
                 slider("تدوير اللون (درجة)", $model.color.hue, -180...180, 1)
             }
+            help("تُطبّق على الصورة التي يرسمها التطبيق. التكبير يعمل فقط عندما تكون الشاشة أكبر من دقة البث.")
         } header: {
             Text("الصورة والألوان")
-        } footer: {
-            Text("تُطبّق على الصورة التي يرسمها التطبيق. التكبير يعمل فقط عندما تكون الشاشة أكبر من دقة البث.")
         }
     }
 
@@ -453,10 +623,9 @@ struct ContentView: View {
                 model.correction = CorrectionSettings()
                 model.sides = SideCorrection()
             }
+            help("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي. إذا بقي لون عند جهة معينة، اخترها واضبط قيمها وحدها: لا تغيّر الجهة المقابلة ولا وسط الصورة.")
         } header: {
             Text("تصحيح الانحراف اللوني على النظارة (بالبكسل)")
-        } footer: {
-            Text("يدوي: التطبيق لا يرى ما تراه عينك. شغّل النمط، انظر إلى خطوط الوسط واضبط الأفقي والعمودي حتى تختفي الحواف الملونة، ثم انظر إلى الأطراف واضبط الشعاعي. إذا بقي لون عند جهة معينة، اخترها واضبط قيمها وحدها: لا تغيّر الجهة المقابلة ولا وسط الصورة.")
         }
     }
 
@@ -488,10 +657,9 @@ struct ContentView: View {
                 model.edgeBlueSides = 0
                 model.pictureShrink = 0
             }
+            help("التخفيف يقلل الأزرق قرب حواف الصورة، وقد يميل لونها هناك إلى الأصفر. القوة فوق 100% تُدخل الإزالة الكاملة أعمق داخل الشريط. التصغير يبعدها عن أطراف العدسة، وتخسر قليلاً من الحجم والحدة. إذا كان الوهج من العدسات نفسها فقد يخف ولا يزول. «اعرض الأصل للمقارنة» يلغي التخفيف والتصغير مؤقتاً.")
         } header: {
             Text("الوهج الأزرق (تجريبي، على النظارة)")
-        } footer: {
-            Text("التخفيف يقلل الأزرق قرب حواف الصورة، وقد يميل لونها هناك إلى الأصفر. القوة فوق 100% تُدخل الإزالة الكاملة أعمق داخل الشريط. التصغير يبعدها عن أطراف العدسة، وتخسر قليلاً من الحجم والحدة. إذا كان الوهج من العدسات نفسها فقد يخف ولا يزول. «اعرض الأصل للمقارنة» يلغي التخفيف والتصغير مؤقتاً.")
         }
     }
 
@@ -505,10 +673,9 @@ struct ContentView: View {
                     + "external HDR headroom: \(model.displayHeadroom.map { String($0) } ?? "not connected")\n"
                 model.message = "نُسخ التقرير. الصقه في المحادثة."
             }
+            help("يسأل النظام عمّا يدعمه جهازك من تكبير ذكي وتوليد إطارات، وعمّا تعلنه الشاشات عن HDR، دون تشغيل شيء. وصّل النظارة قبل النسخ.")
         } header: {
-            Text("الذكاء الاصطناعي")
-        } footer: {
-            Text("يسأل النظام عمّا يدعمه جهازك من تكبير ذكي وتوليد إطارات، وعمّا تعلنه الشاشات عن HDR، دون تشغيل شيء. وصّل النظارة قبل النسخ.")
+            Text("تقرير الجهاز")
         }
     }
 
