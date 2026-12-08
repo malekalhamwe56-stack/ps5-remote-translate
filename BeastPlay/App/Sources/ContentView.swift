@@ -43,6 +43,10 @@ struct ContentView: View {
             }
             .navigationTitle("BeastPlay")
             .fullScreenCover(isPresented: $fullScreen) { fullScreenPicture }
+            // Only one screen may draw the stream at a time.
+            .onChange(of: model.displayText) { _, text in
+                if text != nil { fullScreen = false }
+            }
         }
         .environment(\.layoutDirection, .rightToLeft)
     }
@@ -179,18 +183,28 @@ struct ContentView: View {
 
     private var motionSection: some View {
         Section {
-            Toggle("توليد إطارات بين الإطارات", isOn: $model.frameGeneration)
+            Picker("توليد الإطارات", selection: $model.generatedFrames) {
+                Text("متوقف").tag(0)
+                Text("إطار واحد (×2)").tag(1)
+                Text("3 إطارات (×4)").tag(3)
+            }
+            if model.generatedFrames == 3 && model.fps != 30 {
+                Text("وضع الـ3 إطارات يحتاج بث 30 إطاراً (30 تصير 120). البث الآن مضبوط على \(model.fps).")
+                    .font(.footnote)
+                Button("اضبط البث على 30 (يُطبق عند الاتصال)") { model.fps = 30 }
+            }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.interpolator.statusText())
-                    Text("إطارات يرسمها التطبيق بالثانية (تشمل المكررة): \(model.frames.shownPerSecond)")
+                    Text("الشاشة ترسم \(model.frames.drawsPerSecond) مرة بالثانية، منها صور جديدة: \(model.frames.shownPerSecond) (تشمل المكررة بالبث)")
+                    Text("صور أُسقطت لتقليل التأخير: \(model.frames.droppedCount)")
                 }
                 .font(.footnote)
             }
         } header: {
             Text("الحركة (تجريبي)")
         } footer: {
-            Text("نموذج Apple على الآيفون يولّد إطاراً بين كل إطارين. استعمله مع بث 60 إطاراً. يزيد التأخير على اليد، وقد يظهر تشوّه حول الحركة السريعة. لعبة تعمل أصلاً بـ30 إطاراً تستفيد قليلاً. إذا بقي العدّاد قرب 60 فالشاشة لا ترسم 120: أطفئ الخيار. يحتاج iOS 26.")
+            Text("نموذج Apple على الآيفون يولّد إطارات بين كل إطارين. للعبة 30 إطاراً مثل GTA VI: بث 30 مع «3 إطارات». للعبة 60: بث 60 مع «إطار واحد». يزيد التأخير على اليد (نحو 25 ms مع بث 30 أو 8 ms مع بث 60، فوق زمن التوليد)، وقد يظهر تشوّه حول الحركة السريعة والكتابة. إذا زاد «تخطّى» أو بقي الرسم قرب 60 فالجهاز أو الشاشة لا يلحقان. يحتاج iOS 26.")
         }
     }
 
@@ -206,7 +220,7 @@ struct ContentView: View {
         } header: {
             Text("الوضوح (تجريبي)")
         } footer: {
-            Text("مكبّر Apple (MetalFX) على معالج الرسوميات يكبّر الصورة، ثم تُصغَّر إلى دقة شاشتك. ليس ذكاءً اصطناعياً، والشاشة لا تعرض 4K، وقد يكون الفرق صغيراً. يزيد الحرارة واستهلاك البطارية.")
+            Text("مكبّر Apple (MetalFX) يكبّر الصورة ثم تُصغَّر إلى دقة شاشتك. على النظارة (1920×1080) غالباً لن ترى أي فرق، لأن الشاشة لا تعرض 4K. ليس ذكاءً اصطناعياً. يزيد الحرارة والبطارية، فأطفئه إن لم تلاحظ فرقاً. للوضوح: بث 1080p، معدل بت 50، ثم «الحدة».")
         }
     }
 

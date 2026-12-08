@@ -14,8 +14,8 @@ API_AVAILABLE(ios(26.0))
 @property (nonatomic, readonly) size_t width;
 @property (nonatomic, readonly) size_t height;
 @property (nonatomic, copy, nullable) NSString *lastError;
-- (nullable NSString *)startWithWidth:(size_t)width height:(size_t)height;
-- (nullable CVPixelBufferRef)take:(CVPixelBufferRef)frame generate:(BOOL)generate CF_RETURNS_RETAINED;
+- (nullable NSString *)startWithWidth:(size_t)width height:(size_t)height count:(NSInteger)count;
+- (nullable NSArray *)take:(CVPixelBufferRef)frame generate:(BOOL)generate;
 - (void)stop;
 @end
 
@@ -26,6 +26,7 @@ API_AVAILABLE(ios(26.0))
 	CVPixelBufferPoolRef _destinations;
 	VTFrameProcessorFrame *_previous;
 	int64_t _index;
+	NSArray<NSNumber *> *_phases;
 }
 
 static CVPixelBufferPoolRef BPMakePool(NSDictionary *required, size_t width, size_t height)
@@ -43,18 +44,21 @@ static CVPixelBufferPoolRef BPMakePool(NSDictionary *required, size_t width, siz
 }
 
 /// Returns nil on success, otherwise why it cannot run. Loading the model can take a while.
-- (NSString *)startWithWidth:(size_t)width height:(size_t)height
+- (NSString *)startWithWidth:(size_t)width height:(size_t)height count:(NSInteger)count
 {
 	_width = width;
 	_height = height;
+	// The SDK offers 2^x-1 evenly spaced points: 1 at 0.5, or 3 at 0.25, 0.5 and 0.75.
+	_phases = count == 3 ? @[ @0.25f, @0.5f, @0.75f ] : @[ @0.5f ];
 	if (![VTLowLatencyFrameInterpolationConfiguration isSupported])
 		return @"الجهاز لا يدعمه";
 	VTLowLatencyFrameInterpolationConfiguration *configuration =
 		[[VTLowLatencyFrameInterpolationConfiguration alloc] initWithFrameWidth:width
 		                                                            frameHeight:height
-		                                             numberOfInterpolatedFrames:1];
+		                                             numberOfInterpolatedFrames:(NSInteger)_phases.count];
 	if (!configuration)
-		return [NSString stringWithFormat:@"المقاس %zux%zu غير مدعوم", width, height];
+		return [NSString stringWithFormat:@"الجهاز لا يقبل %lu إطارات على المقاس %zux%zu",
+			(unsigned long)_phases.count, width, height];
 	if (![configuration.frameSupportedPixelFormats containsObject:@(kBPFormat)])
 		return [NSString stringWithFormat:@"صيغة الصورة غير مدعومة (%@)",
 			[configuration.frameSupportedPixelFormats componentsJoinedByString:@","]];
@@ -74,44 +78,53 @@ static CVPixelBufferPoolRef BPMakePool(NSDictionary *required, size_t width, siz
 	return nil;
 }
 
-/// Keeps `frame` as the next reference and, if asked, returns the frame between it and the last one.
-- (CVPixelBufferRef)take:(CVPixelBufferRef)frame generate:(BOOL)generate
+/// Keeps `frame` as the next reference and, if asked, returns the frames between it and the last one.
+- (NSArray *)take:(CVPixelBufferRef)frame generate:(BOOL)generate
 {
 	CVPixelBufferRef copy = NULL;
 	if (!_processor || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _sources, &copy) != kCVReturnSuccess)
-		return NULL;
+		return nil;
 	if (VTPixelTransferSessionTransferImage(_transfer, frame, copy) != noErr) {
 		CVPixelBufferRelease(copy);
 		self.lastError = @"فشل نسخ الإطار";
-		return NULL;
+		return nil;
 	}
 	_index++;
+	// Time stamps in quarters of a source frame, so every phase has its own.
 	VTFrameProcessorFrame *current =
-		[[VTFrameProcessorFrame alloc] initWithBuffer:copy presentationTimeStamp:CMTimeMake(_index, 60)];
+		[[VTFrameProcessorFrame alloc] initWithBuffer:copy presentationTimeStamp:CMTimeMake(_index * 4, 120)];
 	CVPixelBufferRelease(copy); // the wrapper retains it
 	VTFrameProcessorFrame *previous = _previous;
 	_previous = current;
 	if (!generate || !previous || !current)
-		return NULL;
+		return nil;
 
-	CVPixelBufferRef middle = NULL;
-	if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _destinations, &middle) != kCVReturnSuccess)
-		return NULL;
-	VTFrameProcessorFrame *destination =
-		[[VTFrameProcessorFrame alloc] initWithBuffer:middle presentationTimeStamp:CMTimeMake(_index * 2 - 1, 120)];
-	VTLowLatencyFrameInterpolationParameters *parameters = nil;
-	if (destination)
-		parameters = [[VTLowLatencyFrameInterpolationParameters alloc] initWithSourceFrame:current
-		                                                                     previousFrame:previous
-		                                                                interpolationPhase:@[ @0.5f ]
-		                                                                 destinationFrames:@[ destination ]];
+	NSMutableArray *pictures = [NSMutableArray arrayWithCapacity:_phases.count];
+	NSMutableArray<VTFrameProcessorFrame *> *destinations = [NSMutableArray arrayWithCapacity:_phases.count];
+	for (NSNumber *phase in _phases) {
+		CVPixelBufferRef buffer = NULL;
+		if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _destinations, &buffer) != kCVReturnSuccess)
+			return nil;
+		CMTime time = CMTimeMake((_index - 1) * 4 + (int64_t)lroundf(phase.floatValue * 4), 120);
+		VTFrameProcessorFrame *destination =
+			[[VTFrameProcessorFrame alloc] initWithBuffer:buffer presentationTimeStamp:time];
+		[pictures addObject:(__bridge id)buffer]; // the array retains it
+		CVPixelBufferRelease(buffer);
+		if (!destination)
+			return nil;
+		[destinations addObject:destination];
+	}
+	VTLowLatencyFrameInterpolationParameters *parameters =
+		[[VTLowLatencyFrameInterpolationParameters alloc] initWithSourceFrame:current
+		                                                        previousFrame:previous
+		                                                   interpolationPhase:_phases
+		                                                    destinationFrames:destinations];
 	NSError *error = nil;
 	if (!parameters || ![_processor processWithParameters:parameters error:&error]) {
 		self.lastError = [NSString stringWithFormat:@"فشل التوليد (%@ %ld)", error.domain, (long)error.code];
-		CVPixelBufferRelease(middle);
-		return NULL;
+		return nil;
 	}
-	return middle;
+	return pictures;
 }
 
 - (void)stop
@@ -139,7 +152,7 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 
 @interface BPInterpolator ()
 - (void)process:(CVPixelBufferRef)frame engine:(BPEngine *)engine generate:(BOOL)generate
-     generation:(NSUInteger)generation API_AVAILABLE(ios(26.0));
+     generation:(NSUInteger)generation rate:(double)rate slots:(NSInteger)slots API_AVAILABLE(ios(26.0));
 @end
 
 @implementation BPInterpolator {
@@ -147,7 +160,8 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	NSLock *_lock;           // guards everything below
 	id _engine;              // BPEngine
 	BPState _state;
-	BOOL _enabled;
+	NSInteger _count;        // generated frames asked for: 0, 1 or 3
+	NSInteger _fps;          // frame rate asked from the console
 	NSUInteger _generation;  // bumps on every change, so late results are dropped
 	int _waiting;
 	int _failures;
@@ -166,6 +180,7 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 		_queue = dispatch_queue_create("beastplay.interpolation",
 			dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 		_lock = [[NSLock alloc] init];
+		_fps = 60;
 	}
 	return self;
 }
@@ -187,16 +202,23 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	}
 }
 
-- (void)setEnabled:(BOOL)enabled
+- (void)setGeneratedFrames:(NSInteger)count
 {
 	[_lock lock];
-	_enabled = enabled;
+	_count = count == 3 ? 3 : count > 0 ? 1 : 0;
 	[self dropEngineLocked];
 	_milliseconds = 0;
 	_generated = 0;
 	_skipped = 0;
 	_reason = nil;
 	_otherFormat = NO;
+	[_lock unlock];
+}
+
+- (void)setStreamFramesPerSecond:(NSInteger)fps
+{
+	[_lock lock];
+	_fps = fps > 0 ? fps : 60;
 	[_lock unlock];
 }
 
@@ -209,32 +231,31 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	[_lock unlock];
 }
 
+- (void)passThrough:(CVPixelBufferRef)frame
+{
+	if (self.output)
+		self.output(@[ (__bridge id)frame ], 0, 1);
+}
+
 - (void)submit:(CVPixelBufferRef)frame
 {
 	size_t width = CVPixelBufferGetWidth(frame);
 	size_t height = CVPixelBufferGetHeight(frame);
 
-	if (CVPixelBufferGetPixelFormatType(frame) != kBPFormat) {
-		// Converting a 10-bit HDR picture to 8-bit would lose what makes it HDR.
-		[_lock lock];
-		_otherFormat = YES;
-		if (_state != BPStateOff)
-			[self dropEngineLocked];
-		[_lock unlock];
-		if (self.output)
-			self.output(NULL, frame);
-		return;
-	}
-
 	[_lock lock];
-	_otherFormat = NO;
-	if (_enabled && (width != _width || height != _height) && _state != BPStateOff)
+	// Converting a 10-bit HDR picture to 8-bit would lose what makes it HDR.
+	_otherFormat = CVPixelBufferGetPixelFormatType(frame) != kBPFormat;
+	// Three generated frames on a 60 fps stream would be 240 pictures a second.
+	BOOL wanted = _count > 0 && !_otherFormat && !(_count == 3 && _fps > 30);
+	if (_state != BPStateOff && (!wanted || width != _width || height != _height))
 		[self dropEngineLocked];
-	if (_enabled && _state == BPStateOff)
+	if (wanted && _state == BPStateOff)
 		[self startLockedWithWidth:width height:height];
-	BOOL use = _enabled && _state == BPStateRunning;
+	BOOL use = wanted && _state == BPStateRunning;
 	id engine = _engine;
 	NSUInteger generation = _generation;
+	NSInteger slots = _count + 1;
+	double rate = (double)(_fps * slots);
 	BOOL generate = _waiting < 2; // fall back to plain frames when the model cannot keep up
 	if (use) {
 		_waiting++;
@@ -244,15 +265,14 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	[_lock unlock];
 
 	if (!use) {
-		if (self.output)
-			self.output(NULL, frame);
+		[self passThrough:frame];
 		return;
 	}
 
 	CVPixelBufferRetain(frame);
 	dispatch_async(_queue, ^{
 		if (@available(iOS 26.0, *))
-			[self process:frame engine:engine generate:generate generation:generation];
+			[self process:frame engine:engine generate:generate generation:generation rate:rate slots:slots];
 		CVPixelBufferRelease(frame);
 	});
 }
@@ -262,13 +282,14 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 {
 	_width = width;
 	_height = height;
+	NSInteger count = _count;
 	if (@available(iOS 26.0, *)) {
 		BPEngine *engine = [[BPEngine alloc] init];
 		_engine = engine;
 		_state = BPStateLoading;
 		NSUInteger generation = _generation;
 		dispatch_async(_queue, ^{
-			NSString *failure = [engine startWithWidth:width height:height];
+			NSString *failure = [engine startWithWidth:width height:height count:count];
 			[self->_lock lock];
 			if (generation == self->_generation) {
 				self->_reason = failure;
@@ -283,11 +304,11 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 }
 
 - (void)process:(CVPixelBufferRef)frame engine:(BPEngine *)engine generate:(BOOL)generate
-     generation:(NSUInteger)generation
+     generation:(NSUInteger)generation rate:(double)rate slots:(NSInteger)slots
 {
 	CFTimeInterval began = CACurrentMediaTime();
 	engine.lastError = nil;
-	CVPixelBufferRef middle = [engine take:frame generate:generate];
+	NSArray *middle = [engine take:frame generate:generate];
 	double spent = (CACurrentMediaTime() - began) * 1000.0;
 	NSString *error = engine.lastError;
 
@@ -296,7 +317,7 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	if (current) {
 		_waiting--;
 		if (middle) {
-			_generated++;
+			_generated += middle.count;
 			_failures = 0;
 			_milliseconds = _milliseconds == 0 ? spent : _milliseconds * 0.95 + spent * 0.05;
 		} else if (error) {
@@ -309,19 +330,22 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	}
 	[_lock unlock];
 
-	if (current && self.output)
-		self.output(middle, frame);
-	CVPixelBufferRelease(middle);
+	if (current && self.output) {
+		NSArray *pictures = middle ?: @[];
+		self.output([pictures arrayByAddingObject:(__bridge id)frame], rate, slots);
+	}
 }
 
 - (NSString *)statusText
 {
 	[_lock lock];
 	NSString *text;
-	if (!_enabled)
+	if (_count == 0)
 		text = @"متوقف";
 	else if (_otherFormat)
 		text = @"لا يعمل مع بث HDR (10-bit)";
+	else if (_count == 3 && _fps > 30)
+		text = @"لا يعمل: وضع الـ3 إطارات يحتاج بث 30 إطاراً، ثم أعد الاتصال";
 	else if (_state == BPStateFailed)
 		text = [NSString stringWithFormat:@"تعذر: %@", _reason ?: @""];
 	else if (_state == BPStateLoading)
@@ -329,9 +353,10 @@ typedef NS_ENUM(NSInteger, BPState) { BPStateOff, BPStateLoading, BPStateRunning
 	else if (_state == BPStateOff)
 		text = @"ينتظر الفيديو";
 	else
-		text = [NSString stringWithFormat:@"يعمل على %zux%zu. زمن توليد الإطار %.1f ms. ولّد %llu، تخطّى %llu%@",
-			_width, _height, _milliseconds, _generated, _skipped,
-			_reason ? [@". آخر خطأ: " stringByAppendingString:_reason] : @""];
+		text = [NSString stringWithFormat:
+			@"يعمل على %zux%zu: %ld بين كل إطارين، الهدف %ld بالثانية. زمن التوليد %.1f ms من %.1f المتاحة. ولّد %llu، تخطّى %llu%@",
+			_width, _height, (long)_count, (long)(_fps * (_count + 1)), _milliseconds, 1000.0 / (double)_fps,
+			_generated, _skipped, _reason ? [@". آخر خطأ: " stringByAppendingString:_reason] : @""];
 	[_lock unlock];
 	return text;
 }

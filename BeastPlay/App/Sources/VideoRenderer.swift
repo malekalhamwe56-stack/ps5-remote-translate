@@ -4,48 +4,101 @@ import MetalFX
 import MetalKit
 import UIKit
 
-/// Latest picture, written by the video threads and read by the renderer. With frame
-/// generation on, the generated frame is handed out once, then the decoded one.
+/// Pictures waiting to be drawn, written by the video threads and read by the renderer.
+/// Without frame generation the newest picture wins. With it, pictures are drawn one after
+/// another at the rate they were made for, so a late or early arrival does not skip any.
 final class FrameStore: @unchecked Sendable {
     private let lock = NSLock()
-    private var buffer: CVPixelBuffer?
-    private var middle: CVPixelBuffer?
+    private var waiting: [CVPixelBuffer] = []
+    private var current: CVPixelBuffer?
+    private var rate = 0.0      // pictures a second the queue was made for; 0 means no pacing
+    private var held = 0        // draws since the current picture first appeared
     private var total = 0
-    private var lastShown: ObjectIdentifier?
-    private var shown = 0
+    private var changes = 0
+    private var lastChange = 0  // `changes` as of the last draw
+    private var dropped = 0
     private var windowStart: CFTimeInterval = 0
-    private var rate = 0
+    private var windowDraws = 0
+    private var windowShown = 0
+    private var drawRate = 0
+    private var shownRate = 0
 
-    func set(_ newBuffer: CVPixelBuffer, after generated: CVPixelBuffer? = nil) {
+    func add(_ pictures: [CVPixelBuffer], rate newRate: Double, slots: Int) {
         lock.lock(); defer { lock.unlock() }
-        buffer = newBuffer
-        middle = generated
+        guard let newest = pictures.last else { return }
         total += 1
+        rate = newRate
+        if newRate <= 0 {
+            waiting.removeAll()
+            current = newest
+            changes += 1
+            return
+        }
+        waiting.append(contentsOf: pictures)
+        // Never let delay build up: beyond two spare pictures, jump to the newest frame's worth.
+        if waiting.count > slots + 2 {
+            let excess = waiting.count - slots
+            waiting.removeFirst(excess)
+            dropped += excess
+        }
     }
 
-    /// What the next draw should show. Also counts how many different pictures are drawn.
+    /// What the next draw should show. Call once per draw.
     func next() -> CVPixelBuffer? {
         lock.lock(); defer { lock.unlock() }
-        let picture = middle ?? buffer
-        middle = nil
-        guard let picture else { return nil }
         let now = CACurrentMediaTime()
         if now - windowStart >= 1 {
-            rate = windowStart > 0 ? Int((Double(shown) / (now - windowStart)).rounded()) : 0
-            shown = 0
+            let seconds = now - windowStart
+            let usable = windowStart > 0 && seconds < 2
+            drawRate = usable ? Int((Double(windowDraws) / seconds).rounded()) : 0
+            shownRate = usable ? Int((Double(windowShown) / seconds).rounded()) : 0
+            windowDraws = 0
+            windowShown = 0
             windowStart = now
         }
-        if lastShown != ObjectIdentifier(picture) {
-            lastShown = ObjectIdentifier(picture)
-            shown += 1
+        windowDraws += 1
+        held += 1
+        if rate > 0 && !waiting.isEmpty {
+            let screen = drawRate > 0 ? Double(drawRate) : 120
+            let hold = max(1, Int((screen / rate).rounded()))
+            if current == nil || held >= hold {
+                // A screen slower than the pictures takes every second (or fourth) one, evenly.
+                let step = min(max(1, Int((rate / screen).rounded())), waiting.count)
+                current = waiting[step - 1]
+                waiting.removeFirst(step)
+                changes += 1
+            }
         }
-        return picture
+        if changes != lastChange {
+            lastChange = changes
+            held = 0
+            windowShown += 1
+        }
+        return current
+    }
+
+    /// Changes whenever the picture to draw changes (pooled buffers get reused).
+    var serial: Int {
+        lock.lock(); defer { lock.unlock() }
+        return lastChange
     }
 
     /// Different pictures drawn by the app in the last full second.
     var shownPerSecond: Int {
         lock.lock(); defer { lock.unlock() }
-        return CACurrentMediaTime() - windowStart < 2 ? rate : 0
+        return CACurrentMediaTime() - windowStart < 2 ? shownRate : 0
+    }
+
+    /// How often the screen was drawn in the last full second.
+    var drawsPerSecond: Int {
+        lock.lock(); defer { lock.unlock() }
+        return CACurrentMediaTime() - windowStart < 2 ? drawRate : 0
+    }
+
+    /// Pictures thrown away to keep the delay short.
+    var droppedCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return dropped
     }
 
     var decodedCount: Int {
@@ -55,13 +108,19 @@ final class FrameStore: @unchecked Sendable {
 
     func clear() {
         lock.lock(); defer { lock.unlock() }
-        buffer = nil
-        middle = nil
-        total = 0
-        lastShown = nil
-        windowStart = 0
-        shown = 0
+        waiting.removeAll()
+        current = nil
         rate = 0
+        held = 0
+        total = 0
+        changes = 0
+        lastChange = 0
+        dropped = 0
+        windowStart = 0
+        windowDraws = 0
+        windowShown = 0
+        drawRate = 0
+        shownRate = 0
     }
 }
 
@@ -331,7 +390,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
                 supersampler = Supersampler(device: core.device, width: sourceWidth, height: sourceHeight)
             }
             if let supersampler,
-               supersampler.encode(commands, picture: ObjectIdentifier(frame), count: model.frames.decodedCount,
+               supersampler.encode(commands, picture: ObjectIdentifier(frame), count: model.frames.serial,
                                    convert: { convert($0, upscaling: false) }) {
                 enlarged = supersampler.output
                 model.supersampleText = "عالج \(supersampler.output.width)×\(supersampler.output.height)، وعرض على \(width)×\(height)"

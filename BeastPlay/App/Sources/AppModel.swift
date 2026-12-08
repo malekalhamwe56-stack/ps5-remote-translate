@@ -135,10 +135,10 @@ final class AppModel: ObservableObject {
     }
     @Published var showPattern = false
     /// Experimental and never saved: every launch starts with it off.
-    @Published var frameGeneration = false {
+    @Published var generatedFrames = 0 {
         didSet {
-            interpolator.setEnabled(frameGeneration)
-            Trail.note("frame generation \(frameGeneration ? "on" : "off")")
+            interpolator.setGeneratedFrames(generatedFrames)
+            Trail.note("generated frames between two: \(generatedFrames)")
         }
     }
     /// Experimental 4K processing, never saved.
@@ -164,7 +164,9 @@ final class AppModel: ObservableObject {
     private var gamepad: GamepadManager?
 
     private init() {
-        interpolator.output = { [frames] middle, frame in frames.set(frame, after: middle) }
+        interpolator.output = { [frames] pictures, rate, slots in
+            frames.add(pictures.map { $0 as! CVPixelBuffer }, rate: rate, slots: slots)
+        }
         StreamController.onEvent = { [weak self] event in self?.handle(event) }
         let gamepad = GamepadManager(
             onState: { [weak self] state in self?.stream.send(state) },
@@ -275,8 +277,9 @@ final class AppModel: ObservableObject {
     func connect() {
         guard let console, !trimmedHost.isEmpty else { message = "اكتب عنوان IP أولاً."; return }
         Trail.begin("connect")
-        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), HDR \(hdr && hevc), bitrate \(bitrate) kbps, frame generation \(frameGeneration)")
+        Trail.note("\(height)p, \(fps) fps, HEVC \(hevc), HDR \(hdr && hevc), bitrate \(bitrate) kbps, generated frames \(generatedFrames)")
         interpolator.reset()
+        interpolator.setStreamFramesPerSecond(fps)
         frames.clear()
         pictureText = ""
         link = .connecting
@@ -300,8 +303,8 @@ final class AppModel: ObservableObject {
     }
 
     private func noteMotion() {
-        guard frameGeneration else { return }
-        Trail.note("frame generation: \(interpolator.statusText()); drawn per second \(frames.shownPerSecond)")
+        guard generatedFrames > 0 else { return }
+        Trail.note("frame generation: \(interpolator.statusText()); screen draws \(frames.drawsPerSecond)/s, different pictures \(frames.shownPerSecond)/s, dropped \(frames.droppedCount)")
     }
 
     func submitLoginPin() {
