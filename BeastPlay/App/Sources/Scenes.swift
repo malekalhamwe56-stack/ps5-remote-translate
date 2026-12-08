@@ -2,6 +2,7 @@
 import MetalKit
 import SwiftUI
 import UIKit
+import WebKit
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -87,6 +88,7 @@ final class ExternalSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidDisconnect(_ scene: UIScene) {
         Trail.note("external display disconnected")
+        AppModel.shared.glassesScreen?.hideWeb()
         window = nil
         AppModel.shared.displayText = nil
         AppModel.shared.displayHeadroom = nil
@@ -98,10 +100,33 @@ final class ExternalViewController: UIViewController {
     private var metalView: MTKView?
     private var renderer: VideoRenderer?
     private var subtitles: UIViewController?
+    private var web: WKWebView?
+
+    /// Shows the in-app browser's page itself on the glasses: nothing is captured, so the
+    /// colour-fringe correction does not act on it.
+    func show(web page: WKWebView) {
+        page.removeFromSuperview()
+        page.frame = view.bounds
+        page.pageZoom = max(1, view.bounds.width / 960) // text readable on the glasses
+        view.addSubview(page)
+        web = page
+        metalView?.isPaused = true
+        metalView?.isHidden = true
+    }
+
+    func hideWeb() {
+        guard let page = web else { return }
+        if page.superview === view { page.removeFromSuperview() }
+        page.pageZoom = 1
+        web = nil
+        metalView?.isHidden = false
+        metalView?.isPaused = false
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        AppModel.shared.glassesScreen = self
         guard let core = RenderCore.shared else { return }
         let metalView = MTKView(frame: view.bounds, device: core.device)
         metalView.colorPixelFormat = RenderCore.outputFormat
@@ -124,6 +149,7 @@ final class ExternalViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         subtitles?.view.frame = view.bounds
+        web?.frame = view.bounds
         guard let metalView, let screen = view.window?.windowScene?.screen else { return }
         metalView.frame = view.bounds
         let scale = screen.nativeScale

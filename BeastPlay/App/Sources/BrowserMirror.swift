@@ -4,14 +4,18 @@ import CoreMedia
 import ImageIO
 import QuartzCore
 import ReplayKit
+#if !BP_SDK_BEFORE_27
+import ScreenCaptureKit
+#endif
 import SwiftUI
 import WebKit
 
-/// Experimental. Takes pictures of this app's own screen with ReplayKit's in-app capture (iOS
-/// asks the user first), cuts out the browser and hands it to the renderer, which applies the
-/// same colour-fringe correction as for the stream. Pictures stay in memory; nothing is saved
-/// or sent anywhere, and the web page is not changed. Not tested on a device when written:
-/// iOS may refuse the capture while a second screen is in use, or leave protected video out.
+/// Experimental. Takes pictures of this app's own screen (ScreenCaptureKit on iOS 27, ReplayKit
+/// before; iOS asks the user first), cuts out the browser and hands it to the renderer, which
+/// applies the same colour-fringe correction as for the stream. Pictures stay in memory;
+/// nothing is saved or sent anywhere. ReplayKit gave no picture on the glasses on the user's
+/// phone; the ScreenCaptureKit path is not tested on a device. Either may be refused while a
+/// second screen is in use, and protected video is left out.
 final class ScreenFeed: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var status = "لم يُجرَّب بعد"
@@ -28,6 +32,7 @@ final class ScreenFeed: ObservableObject {
     private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var wanted = false
     private var quarterTurns = 0
+    private var share: AnyObject? // ShareCapture, main thread only
 
     // Capture thread only.
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -43,8 +48,14 @@ final class ScreenFeed: ObservableObject {
 
     func start() {
         lock.lock(); wanted = true; lock.unlock()
-        status = "ينتظر موافقتك على تسجيل الشاشة"
         rate = 0
+        #if !BP_SDK_BEFORE_27
+        if #available(iOS 27.0, *) {
+            startSharing()
+            return
+        }
+        #endif
+        status = "ينتظر موافقتك على تسجيل الشاشة"
         let recorder = RPScreenRecorder.shared()
         let available = recorder.isAvailable
         Trail.note("browser capture requested, available \(available)")
@@ -60,17 +71,51 @@ final class ScreenFeed: ObservableObject {
     func stop() {
         lock.lock(); let was = wanted; wanted = false; lock.unlock()
         guard was else { return }
+        halt()
+        running = false
+        rate = 0
+    }
+
+    #if !BP_SDK_BEFORE_27
+    @available(iOS 27.0, *)
+    private func startSharing() {
+        status = "وافق في نافذة النظام على التقاط التطبيق"
+        let available = SCContentSharingPicker.shared.isAvailable
+        Trail.note("screen sharing picker requested, available \(available)")
+        let capture = ShareCapture(
+            sample: { [weak self] sample in self?.take(sample) },
+            began: { [weak self] error in self?.started(error, available: available) },
+            ended: { [weak self] error in self?.ended(error) })
+        share = capture
+        capture.present()
+    }
+    #endif
+
+    private func halt() {
+        #if !BP_SDK_BEFORE_27
+        if #available(iOS 27.0, *), let capture = share as? ShareCapture {
+            capture.stop()
+            share = nil
+            return
+        }
+        #endif
         let recorder = RPScreenRecorder.shared()
         if running || recorder.isRecording {
             recorder.stopCapture { _ in }
         }
-        running = false
-        rate = 0
+    }
+
+    /// The system stopped a capture that was running.
+    private func ended(_ error: Error) {
+        stop()
+        status = "أوقف iOS الالتقاط: \(error.localizedDescription) (رمز \((error as NSError).code))"
+        Trail.note("browser capture stopped by the system, code \((error as NSError).code)")
     }
 
     private func started(_ error: Error?, available: Bool) {
         if let error {
             lock.lock(); wanted = false; lock.unlock()
+            halt()
             running = false
             let code = (error as NSError).code
             status = "iOS لم يسمح بالتقاط الشاشة: \(error.localizedDescription) (رمز \(code)، متاح: \(available ? "نعم" : "لا"))"
@@ -79,7 +124,7 @@ final class ScreenFeed: ObservableObject {
         }
         lock.lock(); let still = wanted; lock.unlock()
         guard still else {
-            RPScreenRecorder.shared().stopCapture { _ in }
+            halt()
             return
         }
         running = true
@@ -168,6 +213,86 @@ final class ScreenFeed: ObservableObject {
     }
 }
 
+#if !BP_SDK_BEFORE_27
+/// ScreenCaptureKit (iOS 27): the system picker, limited to this app's own content.
+@available(iOS 27.0, *)
+private final class ShareCapture: NSObject, SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate {
+    private let queue = DispatchQueue(label: "beastplay.sharing", qos: .userInteractive)
+    private let sample: (CMSampleBuffer) -> Void
+    private let began: (Error?) -> Void
+    private let ended: (Error) -> Void
+    private var running: SCStream? // main thread only
+    private var stopped = false   // main thread only
+
+    init(sample: @escaping (CMSampleBuffer) -> Void, began: @escaping (Error?) -> Void,
+         ended: @escaping (Error) -> Void) {
+        self.sample = sample
+        self.began = began
+        self.ended = ended
+        super.init()
+    }
+
+    func present() {
+        let picker = SCContentSharingPicker.shared
+        var configuration = SCContentSharingPickerConfiguration()
+        configuration.showsMicrophoneControl = false
+        configuration.showsCameraControl = false
+        picker.defaultConfiguration = configuration
+        picker.add(self)
+        picker.isActive = true
+        picker.presentForCurrentApplication()
+    }
+
+    func stop() {
+        stopped = true
+        let picker = SCContentSharingPicker.shared
+        picker.remove(self)
+        picker.isActive = false
+        running?.stopCapture { _ in }
+        running = nil
+    }
+
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter,
+                              for stream: SCStream?) {
+        DispatchQueue.main.async { self.begin(filter) }
+    }
+
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
+        let cancelled = NSError(domain: "BeastPlay", code: 0,
+                                userInfo: [NSLocalizedDescriptionKey: "أُلغيت نافذة الالتقاط"])
+        DispatchQueue.main.async { if !self.stopped { self.began(cancelled) } }
+    }
+
+    func contentSharingPickerStartDidFailWithError(_ error: any Error) {
+        DispatchQueue.main.async { if !self.stopped { self.began(error) } }
+    }
+
+    private func begin(_ filter: SCContentFilter) {
+        guard !stopped, running == nil else { return }
+        let new = SCStream(filter: filter, configuration: SCStreamConfiguration(), delegate: self)
+        do {
+            try new.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        } catch {
+            began(error)
+            return
+        }
+        running = new
+        new.startCapture { error in
+            DispatchQueue.main.async { if !self.stopped { self.began(error) } }
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
+                of type: SCStreamOutputType) {
+        if type == .screen { sample(sampleBuffer) }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: any Error) {
+        DispatchQueue.main.async { if !self.stopped { self.ended(error) } }
+    }
+}
+#endif
+
 /// Keeps one web view alive while the browser is open.
 @MainActor
 final class WebHolder: ObservableObject {
@@ -176,6 +301,7 @@ final class WebHolder: ObservableObject {
     init() {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
+        configuration.mediaTypesRequiringUserActionForPlayback = [] // so the remote can press play
         view = WKWebView(frame: .zero, configuration: configuration)
         view.allowsBackForwardNavigationGestures = true
         open("https://m.youtube.com")
@@ -197,6 +323,52 @@ final class WebHolder: ObservableObject {
         if let url = URL(string: address) { view.load(URLRequest(url: url)) }
     }
 
+    private func run(_ script: String) {
+        view.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    func playPause() {
+        run("(() => { const v = document.querySelector('video'); if (v) { v.paused ? v.play() : v.pause() } })()")
+    }
+
+    func seek(_ seconds: Int) {
+        run("(() => { const v = document.querySelector('video'); if (v) { v.currentTime += \(seconds) } })()")
+    }
+
+    func scroll(_ screens: Double) {
+        run("window.scrollBy(0, window.innerHeight * \(screens))")
+    }
+
+    /// Hides everything but the page's first video and stretches it over the view; a second
+    /// call undoes it. Only the look of the page on this phone changes.
+    func toggleFill() {
+        run("""
+        (() => {
+          const old = document.getElementById('bp-fill');
+          if (old) {
+            old.remove();
+            document.querySelectorAll('[data-bp]').forEach(e => e.removeAttribute('data-bp'));
+            return;
+          }
+          const v = document.querySelector('video');
+          if (!v) return;
+          for (let e = v.parentElement; e && e !== document.body; e = e.parentElement) e.setAttribute('data-bp', 'up');
+          v.setAttribute('data-bp', 'video');
+          const s = document.createElement('style');
+          s.id = 'bp-fill';
+          s.textContent = 'html,body{overflow:hidden!important;background:#000!important}'
+            + 'body *{visibility:hidden!important}'
+            + 'body [data-bp=up]{transform:none!important;filter:none!important;perspective:none!important;contain:none!important;will-change:auto!important;overflow:visible!important}'
+            + 'body [data-bp=video]{visibility:visible!important;position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;transform:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important}';
+          document.head.appendChild(s);
+        })()
+        """)
+    }
+
+    func zoom(_ factor: Double) {
+        view.pageZoom = min(4, max(1, view.pageZoom * CGFloat(factor)))
+    }
+
     /// Removes cookies, sign-ins and caches this browser has stored.
     func forgetEverything() {
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -206,15 +378,32 @@ final class WebHolder: ObservableObject {
     }
 }
 
+/// Gives whatever it holds its own size.
+private final class FillBox: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        subviews.forEach { $0.frame = bounds }
+    }
+}
+
+/// The web view moves between the phone and the glasses, so SwiftUI only gets a box for it.
 private struct BrowserWebView: UIViewRepresentable {
     let view: WKWebView
 
-    func makeUIView(context: Context) -> WKWebView { view }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func makeUIView(context: Context) -> FillBox { FillBox() }
+
+    func updateUIView(_ box: FillBox, context: Context) {
+        guard view.superview !== box else { return }
+        view.removeFromSuperview()
+        box.addSubview(view)
+        box.setNeedsLayout()
+    }
 }
 
-/// The phone shows a 16:9 browser in the middle of its screen; the glasses show that box,
-/// corrected. Buttons stay outside the box so they do not appear on the glasses.
+/// Two ways to the glasses. Direct: the page itself moves to the glasses screen and the phone
+/// becomes its remote; nothing is captured, so there is no colour-fringe correction.
+/// Corrected (experimental): the phone shows a 16:9 browser in the middle of its screen and
+/// the glasses show a captured, corrected copy of that box.
 struct GlassesBrowser: View {
     @ObservedObject var model: AppModel
     @ObservedObject var feed: ScreenFeed
@@ -222,8 +411,39 @@ struct GlassesBrowser: View {
     @StateObject private var web = WebHolder()
     @State private var typing = false
     @State private var address = ""
+    @State private var direct = false
 
     var body: some View {
+        ZStack { // one view, so appear and disappear do not fire on switching
+            if direct { remote } else { phoneBrowser }
+        }
+        .ignoresSafeArea()
+        .environment(\.layoutDirection, .leftToRight)
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        .onAppear {
+            model.disconnect() // one source of pictures at a time
+            model.translator.reset()
+            model.frames.clear()
+        }
+        .onDisappear {
+            model.glassesScreen?.hideWeb()
+            feed.stop()
+            model.frames.clear()
+        }
+        .onChange(of: model.displayText) { _, text in
+            if text == nil && direct { backToPhone() } // glasses unplugged
+        }
+        .alert("العنوان أو كلمات البحث", isPresented: $typing) {
+            TextField("youtube.com", text: $address)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("افتح") { web.open(address) }
+            Button("إلغاء", role: .cancel) {}
+        }
+    }
+
+    private var phoneBrowser: some View {
         GeometryReader { screen in
             let full = screen.size
             let height = min(full.height, full.width * 9 / 16)
@@ -237,18 +457,17 @@ struct GlassesBrowser: View {
                     .overlay(alignment: .bottom) { notice }
                 if full.width > full.height {
                     HStack {
-                        VStack(spacing: 12) { closeButton; addressButton; Spacer(); backButton; reloadButton }
+                        VStack(spacing: 10) { closeButton; addressButton; Spacer(); backButton; reloadButton }
                         Spacer()
-                        VStack(spacing: 12) { sendButton; readout; Spacer(); turnButton; eraseButton }
+                        VStack(spacing: 10) { directButton; correctedButton; readout; Spacer(); turnButton; eraseButton }
                     }
                     .padding(12)
                 } else {
                     VStack {
                         HStack(spacing: 12) { closeButton; addressButton; backButton; reloadButton }
-                        Text("اقلب التلفون بالعرض").font(.footnote).foregroundStyle(.white)
                         Spacer()
                         readout
-                        HStack(spacing: 12) { sendButton; turnButton; eraseButton }
+                        HStack(spacing: 16) { directButton; correctedButton; turnButton; eraseButton }
                     }
                     .padding(.vertical, 60)
                 }
@@ -256,48 +475,82 @@ struct GlassesBrowser: View {
             .onAppear { feed.setCrop(area) }
             .onChange(of: area) { _, new in feed.setCrop(new) }
         }
-        .ignoresSafeArea()
-        .environment(\.layoutDirection, .leftToRight)
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        .onAppear {
-            model.disconnect() // one source of pictures at a time
-            model.translator.reset()
-            model.frames.clear()
+    }
+
+    /// The phone while the page is on the glasses.
+    private var remote: some View {
+        ZStack {
+            Color.black
+            ScrollView {
+                VStack(spacing: 16) {
+                    Text("الصفحة الآن على النظارة، دون تصحيح الانحراف. للضغط على شي أو للكتابة رجّعها للتلفون.")
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .environment(\.layoutDirection, .rightToLeft)
+                    HStack(spacing: 24) {
+                        icon("gobackward.10", "رجوع 10 ثوان") { web.seek(-10) }
+                        icon("playpause.fill", "تشغيل أو إيقاف", caption: "تشغيل", tint: .green) { web.playPause() }
+                        icon("goforward.10", "تقديم 10 ثوان") { web.seek(10) }
+                    }
+                    Button("املأ النظارة بالفيديو (أو ارجع للصفحة)") { web.toggleFill() }
+                        .buttonStyle(.bordered)
+                    HStack(spacing: 24) {
+                        icon("arrow.up", "اصعد بالصفحة", caption: "صعود") { web.scroll(-0.6) }
+                        icon("arrow.down", "انزل بالصفحة", caption: "نزول") { web.scroll(0.6) }
+                        icon("minus.magnifyingglass", "صغّر", caption: "صغّر") { web.zoom(0.8) }
+                        icon("plus.magnifyingglass", "كبّر", caption: "كبّر") { web.zoom(1.25) }
+                    }
+                    Button("رجّعها للتلفون") { backToPhone() }
+                        .buttonStyle(.borderedProminent)
+                    Button("أغلق المتصفح") { close() }
+                        .buttonStyle(.bordered)
+                }
+                .foregroundStyle(.white)
+                .padding(.vertical, 60)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity)
+            }
         }
-        .onDisappear {
-            feed.stop()
-            model.frames.clear()
-        }
-        .alert("العنوان أو كلمات البحث", isPresented: $typing) {
-            TextField("youtube.com", text: $address)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Button("افتح") { web.open(address) }
-            Button("إلغاء", role: .cancel) {}
-        }
+    }
+
+    private func toGlasses() {
+        guard let screen = model.glassesScreen, model.displayText != nil else { return }
+        feed.stop()
+        screen.show(web: web.view)
+        direct = true
+        Trail.note("browser moved to the glasses")
+    }
+
+    private func backToPhone() {
+        model.glassesScreen?.hideWeb()
+        direct = false
+        Trail.note("browser back on the phone")
     }
 
     /// Shown over the box only while nothing is being captured, so it never reaches the glasses.
     @ViewBuilder private var notice: some View {
         if !feed.running {
             Text(model.displayText == nil
-                 ? "وصّل النظارة، ثم اضغط الزر الأخضر لترسل المتصفح إليها"
-                 : "اضغط الزر الأخضر لترسل المتصفح إلى النظارة. \(feed.status)")
-                .font(.footnote)
+                 ? "وصّل النظارة أولاً"
+                 : "«مباشر» ينقل الصفحة للنظارة. «تصحيح» تجريبي: \(feed.status)")
+                .font(.caption2)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white)
-                .padding(8)
+                .padding(6)
                 .background(Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
-                .padding(8)
+                .padding(6)
                 .environment(\.layoutDirection, .rightToLeft)
+                .allowsHitTesting(false)
         }
     }
 
-    private func icon(_ name: String, _ label: String, tint: Color = .white,
+    private func icon(_ name: String, _ label: String, caption: String? = nil, tint: Color = .white,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: name).frame(width: 30, height: 30)
+            VStack(spacing: 2) {
+                Image(systemName: name).frame(width: 30, height: 30)
+                if let caption { Text(caption).font(.caption2) }
+            }
         }
         .buttonStyle(.bordered)
         .tint(tint)
@@ -319,11 +572,17 @@ struct GlassesBrowser: View {
     private var addressButton: some View { icon("magnifyingglass", "العنوان") { typing = true } }
     private var backButton: some View { icon("chevron.backward", "رجوع") { _ = web.view.goBack() } }
     private var reloadButton: some View { icon("arrow.clockwise", "إعادة تحميل") { _ = web.view.reload() } }
-    private var turnButton: some View { icon("rotate.right", "لف الصورة على النظارة") { feed.turns += 1 } }
+    private var turnButton: some View { icon("rotate.right", "لف الصورة الملتقطة") { feed.turns += 1 } }
     private var eraseButton: some View { icon("trash", "امسح بيانات المتصفح") { web.forgetEverything() } }
-    private var sendButton: some View {
-        icon(feed.running ? "stop.fill" : "eyeglasses", feed.running ? "أوقف الإرسال" : "أرسل إلى النظارة",
-             tint: feed.running ? .red : .green) {
+    private var directButton: some View {
+        icon("tv", "اعرض الصفحة على النظارة مباشرة", caption: "مباشر",
+             tint: model.displayText == nil ? .gray : .green) { toGlasses() }
+    }
+    private var correctedButton: some View {
+        icon(feed.running ? "stop.fill" : "eyeglasses",
+             feed.running ? "أوقف الالتقاط" : "أرسل مع تصحيح الانحراف",
+             caption: feed.running ? "أوقف" : "تصحيح",
+             tint: feed.running ? .red : .blue) {
             if feed.running { feed.stop() } else { feed.start() }
         }
     }

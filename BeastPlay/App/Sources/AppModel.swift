@@ -235,6 +235,8 @@ final class AppModel: ObservableObject {
     let upscaler = BPUpscaler()
     let translator = SubtitleTranslator()
     let screenFeed = ScreenFeed()
+    /// The controller drawing on the glasses, while they are connected.
+    weak var glassesScreen: ExternalViewController?
     private let stream = StreamController()
     private var gamepad: GamepadManager?
 
