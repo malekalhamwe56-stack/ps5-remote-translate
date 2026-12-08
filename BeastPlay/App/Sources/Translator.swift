@@ -45,16 +45,6 @@ final class SubtitleTranslator: ObservableObject {
             lock.lock(); quick = quickReading; lock.unlock()
         }
     }
-    /// Apple's quicker translation models, or its larger ones (iOS 26.4 and later).
-    @Published var fast = UserDefaults.standard.object(forKey: "translationFast") as? Bool ?? true {
-        didSet {
-            guard fast != oldValue else { return }
-            UserDefaults.standard.set(fast, forKey: "translationFast")
-            guard enabled else { return }
-            enabled = false // a running session keeps the old choice, so start another
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.enabled = true }
-        }
-    }
     /// Both are fractions of the screen height.
     @Published var textSize = UserDefaults.standard.object(forKey: "translationSize") as? Double ?? 0.048 {
         didSet { UserDefaults.standard.set(textSize, forKey: "translationSize") }
@@ -120,7 +110,8 @@ final class SubtitleTranslator: ObservableObject {
             translations = 0
             namesKept = 0
             namesLost = 0
-            configuration = makeConfiguration()
+            configuration = TranslationSession.Configuration(
+                source: Locale.Language(identifier: "en"), target: Locale.Language(identifier: "ar"))
         } else {
             configuration = nil
             requests?.finish()
@@ -129,23 +120,11 @@ final class SubtitleTranslator: ObservableObject {
         Trail.note("translation \(enabled ? "on" : "off")")
     }
 
-    private func makeConfiguration() -> TranslationSession.Configuration {
-        let source = Locale.Language(identifier: "en")
-        let target = Locale.Language(identifier: "ar")
-        #if !BP_SDK_BEFORE_27
-        if #available(iOS 26.4, *) {
-            return TranslationSession.Configuration(source: source, target: target,
-                                                    preferredStrategy: fast ? .lowLatency : .highFidelity)
-        }
-        #endif
-        return TranslationSession.Configuration(source: source, target: target)
-    }
-
     /// Times only, never the text, for the diagnostic log.
     var timingNote: String? {
         guard enabled, scans > 0 else { return nil }
-        return String(format: "stats: translation %@, reading %.0f ms, translating %.0f ms, %d readings, %d lines",
-                      fast ? "fast" : "fine", readMilliseconds, translateMilliseconds, scans, translations)
+        return String(format: "stats: translation reading %.0f ms, translating %.0f ms, %d readings, %d lines",
+                      readMilliseconds, translateMilliseconds, scans, translations)
     }
 
     /// Takes the text off the screen, for a stream that starts or ends.

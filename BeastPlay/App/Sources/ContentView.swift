@@ -405,11 +405,6 @@ struct ContentView: View {
             Toggle(isOn: $translator.enabled) {
                 Label("ترجمة نص اللعبة للعربي", systemImage: "captions.bubble.fill")
             }
-            Picker("نوع الترجمة", selection: $translator.fast) {
-                Text("أسرع").tag(true)
-                Text("أدق (أبطأ)").tag(false)
-            }
-            .pickerStyle(.segmented)
             if translator.enabled {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     Text(translator.statusText).font(.footnote).foregroundStyle(.secondary)
@@ -426,7 +421,7 @@ struct ContentView: View {
                 Text("النصف السفلي كله").tag(SubtitleTranslator.Area.lowerHalf)
             }
             Toggle("قراءة سريعة للنص (قد تكون أقل دقة)", isOn: $translator.quickReading)
-            help("شغّل الترجمة النصية (Subtitles) بالإنجليزي من إعدادات اللعبة. الآيفون يقرأ النص من الصورة ويترجمه على الجهاز، دون إرسال شيء لأي خدمة. أول مرة قد يطلب تنزيل اللغتين. ترجمة آلية قد تخطئ، خصوصاً بالعامية والأسماء، وتظهر بعد السطر الإنجليزي بقليل. «أسرع» تستخدم نماذج Apple التقليدية، و«أدق» تستخدم Apple Intelligence إن توفر. صورة البث الواضحة تساعد على القراءة. تزيد الحرارة وقد تؤثر على توليد الإطارات. الترجمات تبقى بالذاكرة حتى تغلق التطبيق.")
+            help("شغّل الترجمة النصية (Subtitles) بالإنجليزي من إعدادات اللعبة. الآيفون يقرأ النص من الصورة ويترجمه على الجهاز، دون إرسال شيء لأي خدمة. أول مرة قد يطلب تنزيل اللغتين. ترجمة آلية قد تخطئ، خصوصاً بالعامية والأسماء، وتظهر بعد السطر الإنجليزي بقليل. Apple Intelligence لا يدعم العربية، فالترجمة بنماذج Apple التقليدية. صورة البث الواضحة تساعد على القراءة. تزيد الحرارة وقد تؤثر على توليد الإطارات. الترجمات تبقى بالذاكرة حتى تغلق التطبيق.")
         } header: {
             Text("الترجمة (تجريبي)")
         }
